@@ -14,43 +14,101 @@
 
 use cg2tools::internal;
 use cg2tools::CGroup;
-use clap::Parser;
-use std::ffi::OsString;
+use clap_lex::RawArgs;
+use std::ffi::OsStr;
+use std::fmt::Display;
 use std::process::Command;
 
-#[derive(Parser, Debug)]
-#[command(version, about = "Runs a program with a specific control group")]
-struct Cli {
-	/// Name of the control group. May be relative (appended to the control group of the current process) or absolute (starting with "/").
-	#[arg()]
-	cgroup: String,
+const USAGE: &str = "Usage: cg2exec <CGROUP> <CMD> [ARGS]...";
 
-	/// The subcommand to run.
-	#[arg()]
-	cmd: OsString,
+const HELP: &str = "\
+Runs a program with a specific control group
 
-	/// Arguments to the subcommand.
-	#[arg(allow_hyphen_values(true))]
-	args: Vec<OsString>,
+Usage: cg2exec <CGROUP> <CMD> [ARGS]...
+
+Arguments:
+  <CGROUP>   Name of the control group. May be relative (appended to the control group of the current process) or absolute (starting with \"/\")
+  <CMD>      The subcommand to run
+  [ARGS]...  Arguments to the subcommand
+
+Options:
+      --help     Print help
+      --version  Print version
+";
+
+#[derive(Debug)]
+struct Cli<'a> {
+	cgroup: &'a str,
+	cmd: &'a OsStr,
+	args: Vec<&'a OsStr>,
+}
+
+/// Exit code and the text to print. Code 0 prints to stdout, anything else to stderr.
+type Exit = (i32, String);
+
+fn usage_error(problem: impl Display) -> Exit {
+	let text = format!("cg2exec: {problem}\n{USAGE}\nTry 'cg2exec --help' for more information.\n");
+	(125, text)
+}
+
+/// Parses like env(1): only the first argument can be an option, and everything after CMD belongs to CMD.
+fn parse(raw: &RawArgs) -> Result<Cli<'_>, Exit> {
+	let mut cursor = raw.cursor();
+	raw.next_os(&mut cursor);
+	let mut literal = false;
+	match raw.peek_os(&cursor) {
+		Some(arg) if arg == "--help" => return Err((0, HELP.into())),
+		Some(arg) if arg == "--version" => return Err((0, format!("cg2exec {}\n", env!("CARGO_PKG_VERSION")))),
+		Some(arg) if arg == "--" => {
+			raw.next_os(&mut cursor);
+			literal = true;
+		}
+		_ => (),
+	}
+	let mut operand = |name| match raw.next_os(&mut cursor) {
+		None => Err(usage_error(format_args!("missing {name}"))),
+		Some(arg) if !literal && arg.as_encoded_bytes().starts_with(b"-") => {
+			Err(usage_error(format_args!("unexpected argument {arg:?}")))
+		}
+		Some(arg) => Ok(arg),
+	};
+	let cgroup = match operand("<CGROUP>")?.to_str() {
+		Some("") => return Err(usage_error("<CGROUP> is empty")),
+		Some(name) => name,
+		None => return Err(usage_error("<CGROUP> is not valid UTF-8")),
+	};
+	let cmd = operand("<CMD>")?;
+	let args = raw.remaining(&mut cursor).collect();
+	Ok(Cli { cgroup, cmd, args })
 }
 
 fn main() {
-	let args = Cli::parse();
+	let raw = RawArgs::from_args();
+	let args = match parse(&raw) {
+		Ok(args) => args,
+		Err((0, text)) => return print!("{text}"),
+		Err((code, text)) => {
+			eprint!("{text}");
+			std::process::exit(code)
+		}
+	};
 	internal::os_check(&args);
 	let mut cgroup = CGroup::current();
-	if cgroup.append(&args.cgroup) {
+	if cgroup.append(args.cgroup) {
 		cgroup.classify_current();
 	}
-	let status = Command::new(&args.cmd).args(&args.args).status().unwrap();
+	let status = Command::new(args.cmd).args(args.args).status().unwrap();
 	std::process::exit(status.code().unwrap_or(0))
 }
 
 #[test]
 fn test_cli() {
+	use std::ffi::OsString;
 	use std::os::unix::ffi::OsStringExt;
-	fn cli(input: impl AsRef<[u8]>) -> Result<Cli, String> {
+	fn cli(input: impl AsRef<[u8]>) -> Result<Cli<'static>, String> {
 		let args = shlex::bytes::split(input.as_ref()).unwrap();
-		Cli::try_parse_from(args.into_iter().map(OsString::from_vec)).map_err(|e| format!("{e}"))
+		let raw = RawArgs::new(args.into_iter().map(OsString::from_vec));
+		parse(Box::leak(Box::new(raw))).map_err(|(_, text)| text)
 	}
 	insta::assert_debug_snapshot!(cli("cg2exec"));
 	insta::assert_debug_snapshot!(cli("cg2exec grp"));
@@ -76,4 +134,11 @@ fn test_cli() {
 	insta::assert_debug_snapshot!(cli(b"cg2exec grp cmd \xff"));
 	insta::assert_debug_snapshot!(cli(b"cg2exec grp \xff"));
 	insta::assert_debug_snapshot!(cli(b"cg2exec \xff cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec -V"));
+	insta::assert_debug_snapshot!(cli("cg2exec - cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec grp -"));
+	insta::assert_debug_snapshot!(cli("cg2exec -- grp -- x"));
+	insta::assert_debug_snapshot!(cli("cg2exec -- --help cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec --help grp cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec grp ''"));
 }

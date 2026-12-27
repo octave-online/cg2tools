@@ -2,6 +2,12 @@
 source: src/bin/cg2exec.rs
 expression: "cli(\"cg2exec grp ls -h\")"
 ---
-Err(
-    "Runs a program with a specific control group\n\nUsage: cg2exec <CGROUP> <CMD> [ARGS]...\n\nArguments:\n  <CGROUP>   Name of the control group. May be relative (appended to the control group of the current process) or absolute (starting with \"/\")\n  <CMD>      The subcommand to run\n  [ARGS]...  Arguments to the subcommand\n\nOptions:\n  -h, --help     Print help\n  -V, --version  Print version\n",
+Ok(
+    Cli {
+        cgroup: "grp",
+        cmd: "ls",
+        args: [
+            "-h",
+        ],
+    },
 )

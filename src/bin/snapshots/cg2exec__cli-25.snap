@@ -1,0 +1,7 @@
+---
+source: src/bin/cg2exec.rs
+expression: "cli(\"cg2exec -V\")"
+---
+Err(
+    "cg2exec: unexpected argument \"-V\"\nUsage: cg2exec <CGROUP> <CMD> [ARGS]...\nTry 'cg2exec --help' for more information.\n",
+)

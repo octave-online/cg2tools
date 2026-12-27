@@ -3,5 +3,5 @@ source: src/bin/cg2exec.rs
 expression: "cli(\"cg2exec\")"
 ---
 Err(
-    "error: the following required arguments were not provided:\n  <CGROUP>\n  <CMD>\n\nUsage: cg2exec <CGROUP> <CMD> [ARGS]...\n\nFor more information, try '--help'.\n",
+    "cg2exec: missing <CGROUP>\nUsage: cg2exec <CGROUP> <CMD> [ARGS]...\nTry 'cg2exec --help' for more information.\n",
 )

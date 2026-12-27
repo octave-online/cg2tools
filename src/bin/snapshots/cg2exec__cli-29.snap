@@ -1,0 +1,11 @@
+---
+source: src/bin/cg2exec.rs
+expression: "cli(\"cg2exec -- --help cmd\")"
+---
+Ok(
+    Cli {
+        cgroup: "--help",
+        cmd: "cmd",
+        args: [],
+    },
+)
