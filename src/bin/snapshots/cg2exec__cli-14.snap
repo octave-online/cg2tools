@@ -1,0 +1,14 @@
+---
+source: src/bin/cg2exec.rs
+expression: "cli(\"cg2exec grp echo a --\")"
+---
+Ok(
+    Cli {
+        cgroup: "grp",
+        cmd: "echo",
+        args: [
+            "a",
+            "--",
+        ],
+    },
+)

@@ -1,0 +1,7 @@
+---
+source: src/bin/cg2exec.rs
+expression: "cli(\"cg2exec grp ls --version\")"
+---
+Err(
+    "cg2tools 0.0.2\n",
+)

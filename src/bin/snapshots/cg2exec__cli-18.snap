@@ -1,0 +1,7 @@
+---
+source: src/bin/cg2exec.rs
+expression: "cli(\"cg2exec grp -x\")"
+---
+Err(
+    "error: unexpected argument '-x' found\n\n  tip: to pass '-x' as a value, use '-- -x'\n\nUsage: cg2exec <CGROUP> <CMD> [ARGS]...\n\nFor more information, try '--help'.\n",
+)

@@ -1,0 +1,7 @@
+---
+source: src/bin/cg2exec.rs
+expression: "cli(b\"cg2exec \\xff cmd\")"
+---
+Err(
+    "error: invalid UTF-8 was detected in one or more arguments\n\nUsage: cg2exec <CGROUP> <CMD> [ARGS]...\n\nFor more information, try '--help'.\n",
+)
