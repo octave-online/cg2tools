@@ -1,0 +1,13 @@
+---
+source: src/bin/cg2exec.rs
+expression: "cli(b\"cg2exec grp cmd \\xff\")"
+---
+Ok(
+    Cli {
+        cgroup: "grp",
+        cmd: "cmd",
+        args: [
+            "\xFF",
+        ],
+    },
+)

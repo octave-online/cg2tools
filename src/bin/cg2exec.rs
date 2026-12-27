@@ -47,8 +47,10 @@ fn main() {
 
 #[test]
 fn test_cli() {
-	fn cli(input: &str) -> Result<Cli, String> {
-		Cli::try_parse_from(shlex::split(input).unwrap()).map_err(|e| format!("{e}"))
+	use std::os::unix::ffi::OsStringExt;
+	fn cli(input: impl AsRef<[u8]>) -> Result<Cli, String> {
+		let args = shlex::bytes::split(input.as_ref()).unwrap();
+		Cli::try_parse_from(args.into_iter().map(OsString::from_vec)).map_err(|e| format!("{e}"))
 	}
 	insta::assert_debug_snapshot!(cli("cg2exec"));
 	insta::assert_debug_snapshot!(cli("cg2exec grp"));
@@ -57,4 +59,21 @@ fn test_cli() {
 	insta::assert_debug_snapshot!(cli("cg2exec --flag grp cmd"));
 	insta::assert_debug_snapshot!(cli("cg2exec grp --flag cmd"));
 	insta::assert_debug_snapshot!(cli("cg2exec grp cmd --flag"));
+	insta::assert_debug_snapshot!(cli("cg2exec --help"));
+	insta::assert_debug_snapshot!(cli("cg2exec -h"));
+	insta::assert_debug_snapshot!(cli("cg2exec grp ls --version"));
+	insta::assert_debug_snapshot!(cli("cg2exec grp ls --help"));
+	insta::assert_debug_snapshot!(cli("cg2exec grp ls -h"));
+	insta::assert_debug_snapshot!(cli("cg2exec grp echo -- x"));
+	insta::assert_debug_snapshot!(cli("cg2exec grp echo a --"));
+	insta::assert_debug_snapshot!(cli("cg2exec -- grp cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec -- -grp -cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec grp -- cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec grp -x"));
+	insta::assert_debug_snapshot!(cli("cg2exec '' cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec grp cmd ''"));
+	insta::assert_debug_snapshot!(cli("cg2exec grp 'my cmd' 'a b'"));
+	insta::assert_debug_snapshot!(cli(b"cg2exec grp cmd \xff"));
+	insta::assert_debug_snapshot!(cli(b"cg2exec grp \xff"));
+	insta::assert_debug_snapshot!(cli(b"cg2exec \xff cmd"));
 }
