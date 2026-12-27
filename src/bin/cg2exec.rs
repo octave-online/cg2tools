@@ -17,6 +17,7 @@ use cg2tools::CGroup;
 use clap_lex::RawArgs;
 use std::ffi::OsStr;
 use std::fmt::Display;
+use std::io;
 use std::process::Command;
 
 const USAGE: &str = "Usage: cg2exec <CGROUP> <CMD> [ARGS]...";
@@ -97,8 +98,25 @@ fn main() {
 	if cgroup.append(args.cgroup) {
 		cgroup.classify_current();
 	}
-	let status = Command::new(args.cmd).args(args.args).status().unwrap();
-	std::process::exit(status.code().unwrap_or(0))
+	let err = exec_command(Command::new(args.cmd).args(args.args));
+	eprintln!("cg2exec: {:?}: {err}", args.cmd);
+	let code = if err.kind() == io::ErrorKind::NotFound {
+		127
+	} else {
+		126
+	};
+	std::process::exit(code)
+}
+
+#[cfg(unix)]
+fn exec_command(command: &mut Command) -> io::Error {
+	use std::os::unix::process::CommandExt;
+	command.exec()
+}
+
+#[cfg(not(unix))]
+fn exec_command(_command: &mut Command) -> io::Error {
+	io::ErrorKind::Unsupported.into()
 }
 
 #[test]

@@ -14,10 +14,13 @@
 
 use std::process::Command;
 use std::process::Output;
+use std::process::Stdio;
 
 fn cg2exec(args: &[&str]) -> Output {
 	Command::new(env!("CARGO_BIN_EXE_cg2exec")).args(args).output().unwrap()
 }
+
+const NOT_EXECUTABLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
 
 #[test]
 fn same_as_env() {
@@ -31,6 +34,13 @@ fn same_as_env() {
 		&["echo", "--help"],
 		&["echo", "-h"],
 		&["ls", "--version"],
+		&["sh", "-c", "kill -9 $$"],
+		&["sh", "-c", "kill -TERM $$"],
+		&["no-such-command-cg2"],
+		&[NOT_EXECUTABLE],
+		&["/"],
+		&["/etc/passwd/x"],
+		&[""],
 	];
 	for cmd in cases {
 		let expected = Command::new("env").args(*cmd).output().unwrap();
@@ -38,11 +48,42 @@ fn same_as_env() {
 		args.extend_from_slice(cmd);
 		let actual = cg2exec(&args);
 		assert_eq!(
-			(expected.status.code(), &expected.stdout),
-			(actual.status.code(), &actual.stdout),
+			(expected.status, &expected.stdout),
+			(actual.status, &actual.stdout),
 			"env {cmd:?}"
 		);
 	}
+}
+
+#[test]
+fn failures_to_run_exit_like_env() {
+	let cases: &[(&str, i32)] = &[
+		("no-such-command-cg2", 127),
+		(NOT_EXECUTABLE, 126),
+		("/", 126),
+		("/etc/passwd/x", 126),
+		("", 127),
+	];
+	for (cmd, code) in cases {
+		let out = cg2exec(&[".", cmd]);
+		let stderr = String::from_utf8_lossy(&out.stderr);
+		assert_eq!(out.status.code(), Some(*code), "{cmd:?}");
+		assert!(stderr.starts_with("cg2exec:"), "{cmd:?}: {stderr}");
+		assert!(!stderr.contains("panicked"), "{cmd:?}: {stderr}");
+		assert!(out.stdout.is_empty(), "{cmd:?}");
+	}
+}
+
+#[test]
+fn replaces_itself() {
+	let child = Command::new(env!("CARGO_BIN_EXE_cg2exec"))
+		.args([".", "sh", "-c", "echo $$"])
+		.stdout(Stdio::piped())
+		.spawn()
+		.unwrap();
+	let pid = child.id();
+	let out = child.wait_with_output().unwrap();
+	assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), pid.to_string());
 }
 
 #[test]
