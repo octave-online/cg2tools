@@ -27,6 +27,10 @@ fn same_as_env() {
 		&["echo", ""],
 		&["echo", "a b"],
 		&["sh", "-c", "exit 3"],
+		&["echo", "--", "x"],
+		&["echo", "--help"],
+		&["echo", "-h"],
+		&["ls", "--version"],
 	];
 	for cmd in cases {
 		let expected = Command::new("env").args(*cmd).output().unwrap();
@@ -59,10 +63,14 @@ fn usage_errors_go_to_stderr() {
 		&["--bogus"],
 		&["--flag", "grp", "cmd"],
 		&["grp", "--flag", "cmd"],
+		&["-h"],
+		&["-V"],
+		&["grp", "--", "cmd"],
+		&["", "cmd"],
 	];
 	for args in cases {
 		let out = cg2exec(args);
-		assert!(!out.status.success(), "{args:?}");
+		assert_eq!(out.status.code(), Some(125), "{args:?}");
 		assert!(out.stdout.is_empty(), "{args:?}");
 		assert!(!out.stderr.is_empty(), "{args:?}");
 	}

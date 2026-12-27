@@ -2,10 +2,6 @@
 source: src/bin/cg2exec.rs
 expression: "cli(\"cg2exec '' cmd\")"
 ---
-Ok(
-    Cli {
-        cgroup: "",
-        cmd: "cmd",
-        args: [],
-    },
+Err(
+    "cg2exec: <CGROUP> is empty\nUsage: cg2exec <CGROUP> <CMD> [ARGS]...\nTry 'cg2exec --help' for more information.\n",
 )
