@@ -156,14 +156,14 @@ fn main() {
 			},
 		) => {
 			let mut inherit_cgroup = cgroup.clone();
-			inherit_cgroup.append(&inherit_cgroup_name);
+			inherit_cgroup.append(inherit_cgroup_name);
 			let controllers = inherit_cgroup.controllers();
 			cgroup.append(&cmd_args.cgroup);
 			if cmd_args.auto {
 				cgroup.create();
 			}
 			for controller in controllers {
-				cgroup.enable_controller(&*controller);
+				cgroup.enable_controller(&controller);
 			}
 		}
 		Command::Control(cmd_args) if cmd_args.control.controllers.is_empty() => {
@@ -180,7 +180,7 @@ fn main() {
 				cgroup.create();
 			}
 			for controller in cmd_args.control.controllers {
-				cgroup.enable_controller(&*controller.name);
+				cgroup.enable_controller(&controller.name);
 			}
 		}
 		Command::Restrict(cmd_args) => {

@@ -84,7 +84,7 @@ impl CGroup {
 	}
 
 	fn cgroupfs_path(&self) -> PathBuf {
-		Path::new("/sys/fs/cgroup").join(&self.0.strip_prefix("/").unwrap())
+		Path::new("/sys/fs/cgroup").join(self.0.strip_prefix("/").unwrap())
 	}
 
 	fn cgroupfs_path_if_exists(&self) -> Option<PathBuf> {
@@ -146,7 +146,7 @@ impl CGroup {
 		};
 		let mut contents = String::new();
 		f.read_to_string(&mut contents).unwrap();
-		contents.trim().split_whitespace().map(ToString::to_string).collect()
+		contents.split_whitespace().map(ToString::to_string).collect()
 	}
 
 	/// Returns whether the cgroup directly owns any processes.

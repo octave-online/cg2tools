@@ -23,23 +23,32 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 jobs:
 
   build:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
+    - name: Install Rust
+      run: rustup toolchain install
     - name: Install Clippy
       run: rustup component add clippy
     - name: Compile with Clippy
-      run: cargo clippy --all-targets --all-features --verbose
+      run: cargo clippy --all-targets --all-features --locked --verbose -- -D warnings
     - name: Test
-      run: cargo test --all-features --verbose
+      run: cargo test --all-features --locked --verbose
+    - name: Package
+      run: cargo package --locked
 
   tidy:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
+    - name: Install Rust
+      run: rustup toolchain install
     - name: Install Rustfmt
       run: rustup component add rustfmt
     - name: Rustfmt Check
@@ -48,13 +57,13 @@ jobs:
   msrv:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Set MSRV toolchain
       run: rustup override set 1.85
     - name: Build
-      run: cargo check --all-features --all-targets --verbose
+      run: cargo check --all-features --all-targets --locked --verbose
     - name: Test
-      run: cargo test --all-features --verbose
+      run: cargo test --all-features --locked --verbose
 
   cgroups:
     strategy:
@@ -72,12 +81,14 @@ jobs:
     env:
       RUSTFLAGS: --cfg cg2tools_delegate
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Show Environment
       run: |
         uname -a
         systemctl --version
         cat /proc/self/cgroup /sys/fs/cgroup/cgroup.controllers
+    - name: Install Rust
+      run: rustup toolchain install
     - name: Build
       run: cargo test --all-features --locked --no-run
     - name: Test
