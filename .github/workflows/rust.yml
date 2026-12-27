@@ -55,3 +55,37 @@ jobs:
       run: cargo check --all-features --all-targets --verbose
     - name: Test
       run: cargo test --all-features --verbose
+
+  cgroups:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-22.04
+        - ubuntu-24.04
+        - ubuntu-26.04
+        - ubuntu-22.04-arm
+        - ubuntu-24.04-arm
+        - ubuntu-26.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      RUSTFLAGS: --cfg cg2tools_delegate
+    steps:
+    - uses: actions/checkout@v4
+    - name: Show Environment
+      run: |
+        uname -a
+        systemctl --version
+        cat /proc/self/cgroup /sys/fs/cgroup/cgroup.controllers
+    - name: Build
+      run: cargo test --all-features --locked --no-run
+    - name: Test
+      run: cargo test --all-features --locked --lib --bins --test cg2exec_env
+    - name: Test in a Delegated Control Group
+      run: |
+        sudo systemd-run --wait --pipe --collect \
+          --uid="$(id -u)" --gid="$(id -g)" -p Delegate=yes \
+          -p MemoryMax=1536M -p MemorySwapMax=0 -p TasksMax=400 \
+          --working-directory="$PWD" \
+          "$(find "$PWD/target/debug/deps" -name 'cgroupfs-*' -executable)"
