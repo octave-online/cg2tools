@@ -39,6 +39,9 @@ path = "src/bin/cg2exec.rs"
 name = "cg2util"
 path = "src/bin/cg2util.rs"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(cg2tools_delegate)"] }
+
 [profile.release]
 strip = "debuginfo"
 lto = true
