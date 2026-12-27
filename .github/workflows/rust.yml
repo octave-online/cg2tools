@@ -50,7 +50,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Set MSRV toolchain
-      run: rustup override set 1.75
+      run: rustup override set 1.85
     - name: Build
       run: cargo check --all-features --all-targets --verbose
     - name: Test
