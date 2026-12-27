@@ -20,6 +20,8 @@ edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
 keywords = ["cgroup", "cgroups", "systemd", "cgexec", "libcgroup"]
+repository = "https://github.com/octave-online/cg2tools"
+categories = ["command-line-utilities", "os::linux-apis"]
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
@@ -36,3 +38,9 @@ path = "src/bin/cg2exec.rs"
 [[bin]]
 name = "cg2util"
 path = "src/bin/cg2util.rs"
+
+[profile.release]
+strip = "debuginfo"
+lto = true
+codegen-units = 1
+opt-level = "s"
