@@ -13,4 +13,4 @@
 # limitations under the License.
 
 [toolchain]
-channel = "1.92"
+channel = "1.97"
