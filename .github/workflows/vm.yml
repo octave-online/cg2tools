@@ -1,0 +1,86 @@
+# Copyright 2026 Octave Online LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: VM
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  schedule:
+  - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Unlike the default shell, this one fails if any command in a pipe fails.
+    shell: bash
+
+jobs:
+
+  rocky:
+    strategy:
+      fail-fast: false
+      matrix:
+        template:
+        - rocky-9
+        - rocky-10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: --cfg cg2tools_delegate
+      # Where `lima <command>` runs commands in the VM. It's in /opt because SELinux
+      # doesn't let system units run programs from home directories or /tmp.
+      LIMA_WORKDIR: /opt/cg2tools
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install Lima
+      id: lima
+      uses: lima-vm/lima-actions/setup@55627e31b78637bf254a8b2a14da8ea7d12564e5 # v1.1.0
+    - name: Cache VM Image
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lima
+        key: lima-${{ steps.lima.outputs.version }}-${{ matrix.template }}
+    - name: Start VM
+      run: limactl start --plain --name=default template:${{ matrix.template }}
+    - name: Copy Source
+      run: |
+        limactl shell --workdir / default sudo install -d -o "$USER" "$LIMA_WORKDIR"
+        git archive HEAD | lima tar -x
+    - name: Show Environment
+      run: |
+        lima uname -a
+        lima systemctl --version
+        lima sestatus
+        lima cat /proc/self/cgroup /sys/fs/cgroup/cgroup.controllers
+    - name: Install Rust
+      run: |
+        lima sudo dnf install -y cargo
+        lima cargo --version
+    - name: Build
+      run: lima env RUSTFLAGS="$RUSTFLAGS" cargo test --all-features --locked --no-run
+    - name: Test
+      run: lima env RUSTFLAGS="$RUSTFLAGS" cargo test --all-features --locked --lib --bins --test cg2exec_env
+    - name: Test in a Delegated Control Group
+      run: |
+        lima sudo systemd-run --wait --pipe --collect \
+          --uid="$USER" -p Delegate=yes \
+          -p MemoryMax=1536M -p MemorySwapMax=0 -p TasksMax=400 \
+          --working-directory="$LIMA_WORKDIR" \
+          "$(lima find "$LIMA_WORKDIR/target/debug/deps" -name 'cgroupfs-*' -executable)"
