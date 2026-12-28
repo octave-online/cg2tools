@@ -14,6 +14,7 @@
 
 use cg2tools::internal;
 use cg2tools::CGroup;
+use cg2tools::Error;
 use clap_lex::RawArgs;
 use std::ffi::OsStr;
 use std::fmt::Display;
@@ -83,6 +84,10 @@ fn parse(raw: &RawArgs) -> Result<Cli<'_>, Exit> {
 	Ok(Cli { cgroup, cmd, args })
 }
 
+fn fatal<T>(e: Error) -> T {
+	panic!("Error: {e}")
+}
+
 fn main() {
 	let raw = RawArgs::from_args();
 	let args = match parse(&raw) {
@@ -94,9 +99,9 @@ fn main() {
 		}
 	};
 	internal::os_check(&args);
-	let mut cgroup = CGroup::current();
+	let mut cgroup = CGroup::current().unwrap_or_else(fatal);
 	if cgroup.append(args.cgroup) {
-		cgroup.classify_current();
+		cgroup.as_borrowed().classify_current().unwrap_or_else(fatal);
 	}
 	let err = exec_command(Command::new(args.cmd).args(args.args));
 	eprintln!("cg2exec: {:?}: {err}", args.cmd);

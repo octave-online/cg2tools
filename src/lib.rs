@@ -24,8 +24,12 @@
 //! For more information, see [the project README](https://github.com/octave-online/cg2tools?tab=readme-ov-file#cg2tools).
 
 mod cgroup;
+mod error;
 
 #[doc(hidden)]
 pub mod internal;
 
 pub use cgroup::CGroup;
+pub use cgroup::CGroupBorrowed;
+pub use error::Error;
+pub use error::IoError;

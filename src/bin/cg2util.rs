@@ -14,6 +14,7 @@
 
 use cg2tools::internal;
 use cg2tools::CGroup;
+use cg2tools::Error;
 use clap::Args;
 use clap::Parser;
 use clap::Subcommand;
@@ -128,22 +129,26 @@ enum Command {
 	Restrict(RestrictCommand),
 }
 
+fn fatal<T>(e: Error) -> T {
+	panic!("Error: {e}")
+}
+
 fn main() {
 	let args = Cli::parse();
 	internal::os_check(&args);
-	let mut cgroup = CGroup::current();
+	let mut cgroup = CGroup::current().unwrap_or_else(fatal);
 	match args.command {
 		Command::Create(cmd_args) => {
 			cgroup.append(&cmd_args.cgroup);
-			cgroup.create();
+			cgroup.as_borrowed().create().unwrap_or_else(fatal);
 		}
 		Command::Classify(cmd_args) => {
 			cgroup.append(&cmd_args.cgroup);
 			if cmd_args.auto {
-				cgroup.create();
+				cgroup.as_borrowed().create().unwrap_or_else(fatal);
 			}
 			for pid in cmd_args.pids {
-				cgroup.classify(pid);
+				cgroup.as_borrowed().classify(pid).unwrap_or_else(fatal);
 			}
 		}
 		Command::Control(
@@ -157,42 +162,51 @@ fn main() {
 		) => {
 			let mut inherit_cgroup = cgroup.clone();
 			inherit_cgroup.append(inherit_cgroup_name);
-			let controllers = inherit_cgroup.controllers();
+			let controllers = inherit_cgroup.as_borrowed().controllers().unwrap_or_else(fatal);
 			cgroup.append(&cmd_args.cgroup);
 			if cmd_args.auto {
-				cgroup.create();
+				cgroup.as_borrowed().create().unwrap_or_else(fatal);
 			}
 			for controller in controllers {
-				cgroup.enable_controller(&controller);
+				cgroup
+					.as_borrowed()
+					.enable_controller(&controller)
+					.unwrap_or_else(fatal);
 			}
 		}
 		Command::Control(cmd_args) if cmd_args.control.controllers.is_empty() => {
 			cgroup.append(&cmd_args.cgroup);
 			if cmd_args.auto {
-				cgroup.create();
+				cgroup.as_borrowed().create().unwrap_or_else(fatal);
 			}
-			let controllers = cgroup.controllers();
+			let controllers = cgroup.as_borrowed().controllers().unwrap_or_else(fatal);
 			println!("Controllers enabled in {cgroup}: {controllers:?}");
 		}
 		Command::Control(cmd_args) => {
 			cgroup.append(&cmd_args.cgroup);
 			if cmd_args.auto {
-				cgroup.create();
+				cgroup.as_borrowed().create().unwrap_or_else(fatal);
 			}
 			for controller in cmd_args.control.controllers {
-				cgroup.enable_controller(&controller.name);
+				cgroup
+					.as_borrowed()
+					.enable_controller(&controller.name)
+					.unwrap_or_else(fatal);
 			}
 		}
 		Command::Restrict(cmd_args) => {
 			cgroup.append(&cmd_args.cgroup);
 			if cmd_args.auto {
-				cgroup.create();
+				cgroup.as_borrowed().create().unwrap_or_else(fatal);
 			}
 			for (key, value) in cmd_args.restrictions.iter() {
 				if cmd_args.auto {
-					cgroup.enable_controller_for_restriction(key);
+					cgroup
+						.as_borrowed()
+						.enable_controller_for_restriction(key)
+						.unwrap_or_else(fatal);
 				}
-				cgroup.set_restriction(key, value);
+				cgroup.as_borrowed().set_restriction(key, value).unwrap_or_else(fatal);
 			}
 		}
 	}
