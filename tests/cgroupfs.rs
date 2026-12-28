@@ -77,14 +77,22 @@ fn evacuate(root: &Path, runner: &Path) {
 	panic!("processes keep appearing in {root:?}");
 }
 
-fn util(args: &[&str]) {
+fn cg2util(args: &[&str]) -> Output {
 	root();
-	let out = Command::new(env!("CARGO_BIN_EXE_cg2util")).args(args).output().unwrap();
-	assert!(
-		out.status.success(),
-		"cg2util {args:?}: {}",
-		String::from_utf8_lossy(&out.stderr)
-	);
+	Command::new(env!("CARGO_BIN_EXE_cg2util")).args(args).output().unwrap()
+}
+
+fn util(args: &[&str]) {
+	let out = cg2util(args);
+	assert!(out.status.success(), "cg2util {args:?}: {}", err(&out));
+}
+
+/// Checks that a tool failed with `code` and printed exactly one error line on stderr.
+fn assert_error_line(o: &Output, tool: &str, code: i32) {
+	let stderr = err(o);
+	assert_eq!(o.status.code(), Some(code), "{stderr}");
+	assert_eq!(stderr.lines().count(), 1, "{stderr}");
+	assert!(stderr.starts_with(&format!("{tool}: ")), "{stderr}");
 }
 
 fn spawn_exec(args: &[&str]) -> Child {
@@ -177,7 +185,7 @@ fn arguments_pass_through_unchanged() {
 fn missing_group_does_not_run_command() {
 	let marker = marker("t3");
 	let o = exec(&["../t3-missing", "touch", marker.to_str().unwrap()]);
-	assert!(!o.status.success());
+	assert_error_line(&o, "cg2exec", 125);
 	assert!(err(&o).contains("t3-missing does not exist"));
 	assert_eq!(out(&o), "");
 	assert!(!marker.exists());
@@ -190,7 +198,7 @@ fn rejected_move_does_not_run_command() {
 	assert!(read("busy/cgroup.subtree_control").contains("memory"));
 	let marker = marker("t4");
 	let o = exec(&["../busy", "touch", marker.to_str().unwrap()]);
-	assert!(!o.status.success());
+	assert_error_line(&o, "cg2exec", 125);
 	assert!(err(&o).contains("Device or resource busy"));
 	assert_eq!(out(&o), "");
 	assert!(!marker.exists());
@@ -247,4 +255,25 @@ fn sigterm_reaches_command() {
 		.success());
 	assert_eq!(child.wait().unwrap().signal(), Some(15));
 	assert!(fs::read_to_string(&procs).unwrap().trim().is_empty());
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn classify_into_missing_group_fails() {
+	let pid = std::process::id().to_string();
+	let o = cg2util(&["classify", "../e1-missing", pid.as_str()]);
+	assert_error_line(&o, "cg2util", 1);
+	assert!(err(&o).contains("e1-missing does not exist"));
+	assert!(!root().join("e1-missing").exists());
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn control_write_failure_is_an_error() {
+	let o = Command::new(env!("CARGO_BIN_EXE_cg2util"))
+		.args(["control", "."])
+		.stdout(fs::OpenOptions::new().write(true).open("/dev/full").unwrap())
+		.output()
+		.unwrap();
+	assert_error_line(&o, "cg2util", 1);
 }

@@ -15,11 +15,17 @@
 //! Internal shared functions
 
 use core::fmt;
+use std::io;
+use std::io::Write;
 
-pub fn os_check(args: impl fmt::Debug) {
+/// Prints a line to stderr. Unlike eprintln!, it doesn't panic if that fails.
+pub fn print_stderr(line: impl fmt::Display) {
+	let _ = writeln!(io::stderr(), "{line}");
+}
+
+pub fn os_check() -> Result<(), &'static str> {
 	if cfg!(not(target_os = "linux")) {
-		println!("Error: This tool manipulates Unified Control Groups (cgroups v2), a Linux kernel feature. Since you are not on Linux, this tool is not supported.");
-		println!("Notice: You passed these args: {args:?}");
-		std::process::exit(1);
+		return Err("this tool needs Linux, because it manages control groups (cgroups v2)");
 	}
+	Ok(())
 }

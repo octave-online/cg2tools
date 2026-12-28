@@ -14,11 +14,11 @@
 
 use cg2tools::internal;
 use cg2tools::CGroup;
-use cg2tools::Error;
 use clap_lex::RawArgs;
 use std::ffi::OsStr;
 use std::fmt::Display;
 use std::io;
+use std::io::Write;
 use std::process::Command;
 
 const USAGE: &str = "Usage: cg2exec <CGROUP> <CMD> [ARGS]...";
@@ -84,27 +84,32 @@ fn parse(raw: &RawArgs) -> Result<Cli<'_>, Exit> {
 	Ok(Cli { cgroup, cmd, args })
 }
 
-fn fatal<T>(e: Error) -> T {
-	panic!("Error: {e}")
+fn fatal<T>(e: impl Display) -> T {
+	internal::print_stderr(format_args!("cg2exec: {e}"));
+	std::process::exit(125)
 }
 
 fn main() {
 	let raw = RawArgs::from_args();
 	let args = match parse(&raw) {
 		Ok(args) => args,
-		Err((0, text)) => return print!("{text}"),
+		Err((0, text)) => {
+			return io::stdout()
+				.write_all(text.as_bytes())
+				.unwrap_or_else(|e| fatal(format_args!("write error: {e}")))
+		}
 		Err((code, text)) => {
-			eprint!("{text}");
+			let _ = io::stderr().write_all(text.as_bytes());
 			std::process::exit(code)
 		}
 	};
-	internal::os_check(&args);
+	internal::os_check().unwrap_or_else(fatal);
 	let mut cgroup = CGroup::current().unwrap_or_else(fatal);
 	if cgroup.append(args.cgroup) {
 		cgroup.as_borrowed().classify_current().unwrap_or_else(fatal);
 	}
 	let err = exec_command(Command::new(args.cmd).args(args.args));
-	eprintln!("cg2exec: {:?}: {err}", args.cmd);
+	internal::print_stderr(format_args!("cg2exec: {:?}: {err}", args.cmd));
 	let code = if err.kind() == io::ErrorKind::NotFound {
 		127
 	} else {
