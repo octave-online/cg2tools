@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fs::File;
 use std::process::Command;
 use std::process::Output;
 use std::process::Stdio;
@@ -96,6 +97,30 @@ fn help_and_version_go_to_stdout() {
 	}
 }
 
+fn assert_one_error_line(out: &Output) {
+	let stderr = String::from_utf8_lossy(&out.stderr);
+	assert_eq!(out.status.code(), Some(125), "{stderr}");
+	assert_eq!(stderr.lines().count(), 1, "{stderr}");
+	assert!(stderr.starts_with("cg2exec: "), "{stderr}");
+	assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn missing_group_is_an_error() {
+	let out = cg2exec(&["no-such-group", "echo", "ran"]);
+	assert_one_error_line(&out);
+}
+
+#[test]
+fn help_write_failure_is_an_error() {
+	let out = Command::new(env!("CARGO_BIN_EXE_cg2exec"))
+		.arg("--help")
+		.stdout(File::options().write(true).open("/dev/full").unwrap())
+		.output()
+		.unwrap();
+	assert_one_error_line(&out);
+}
+
 #[test]
 fn usage_errors_go_to_stderr() {
 	let cases: &[&[&str]] = &[
@@ -115,4 +140,45 @@ fn usage_errors_go_to_stderr() {
 		assert!(out.stdout.is_empty(), "{args:?}");
 		assert!(!out.stderr.is_empty(), "{args:?}");
 	}
+}
+
+fn dev_full() -> File {
+	File::options().write(true).open("/dev/full").unwrap()
+}
+
+#[test]
+fn unwritable_stderr_keeps_cg2exec_exit_code() {
+	let usage = Command::new(env!("CARGO_BIN_EXE_cg2exec"))
+		.stderr(dev_full())
+		.status()
+		.unwrap();
+	assert_eq!(usage.code(), Some(125));
+	let missing = Command::new(env!("CARGO_BIN_EXE_cg2exec"))
+		.args(["/no-such-group", "true"])
+		.stderr(dev_full())
+		.status()
+		.unwrap();
+	assert_eq!(missing.code(), Some(125));
+}
+
+#[test]
+fn unwritable_stderr_keeps_cg2util_exit_code() {
+	let out = Command::new(env!("CARGO_BIN_EXE_cg2util"))
+		.args(["control", "/no-such-group"])
+		.stderr(dev_full())
+		.status()
+		.unwrap();
+	assert_eq!(out.code(), Some(1));
+}
+
+#[test]
+fn help_write_failure_is_an_error_cg2util() {
+	let out = Command::new(env!("CARGO_BIN_EXE_cg2util"))
+		.arg("--help")
+		.stdout(dev_full())
+		.output()
+		.unwrap();
+	assert_eq!(out.status.code(), Some(1));
+	let stderr = String::from_utf8_lossy(&out.stderr);
+	assert!(stderr.starts_with("cg2util: write error: "), "{stderr}");
 }

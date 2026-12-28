@@ -14,10 +14,12 @@
 
 use cg2tools::internal;
 use cg2tools::CGroup;
-use cg2tools::Error;
 use clap::Args;
 use clap::Parser;
 use clap::Subcommand;
+use std::fmt::Display;
+use std::io;
+use std::io::Write;
 
 #[derive(Parser, Debug)]
 #[command(version, about = "Manipulates settings for unified control groups (cgroups v2)")]
@@ -129,13 +131,23 @@ enum Command {
 	Restrict(RestrictCommand),
 }
 
-fn fatal<T>(e: Error) -> T {
-	panic!("Error: {e}")
+fn fatal<T>(e: impl Display) -> T {
+	internal::print_stderr(format_args!("cg2util: {e}"));
+	std::process::exit(1)
 }
 
 fn main() {
-	let args = Cli::parse();
-	internal::os_check(&args);
+	let args = match Cli::try_parse() {
+		Ok(args) => args,
+		Err(e) => {
+			let printed = e.print().and(io::stdout().flush());
+			match printed {
+				Err(err) if e.exit_code() == 0 => fatal(format_args!("write error: {err}")),
+				_ => std::process::exit(e.exit_code()),
+			}
+		}
+	};
+	internal::os_check().unwrap_or_else(fatal);
 	let mut cgroup = CGroup::current().unwrap_or_else(fatal);
 	match args.command {
 		Command::Create(cmd_args) => {
@@ -180,7 +192,8 @@ fn main() {
 				cgroup.as_borrowed().create().unwrap_or_else(fatal);
 			}
 			let controllers = cgroup.as_borrowed().controllers().unwrap_or_else(fatal);
-			println!("Controllers enabled in {cgroup}: {controllers:?}");
+			writeln!(io::stdout(), "Controllers enabled in {cgroup}: {controllers:?}")
+				.unwrap_or_else(|e| fatal(format_args!("write error: {e}")));
 		}
 		Command::Control(cmd_args) => {
 			cgroup.append(&cmd_args.cgroup);
