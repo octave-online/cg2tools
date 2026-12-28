@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::Error;
 use std::fmt;
 use std::fs;
 use std::fs::File;
@@ -26,22 +27,26 @@ use std::process;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CGroup(PathBuf);
 
+/// A borrowed [`CGroup`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CGroupBorrowed<'a>(&'a Path);
+
 impl CGroup {
 	/// Reads the control group of the current process and returns it.
-	pub fn current() -> Self {
+	pub fn current() -> Result<Self, Error<'static>> {
 		Self::from_proc_pid_cgroup(process::id())
 	}
 
 	/// Reads the control group of the given process ID and returns it.
-	pub fn from_proc_pid_cgroup(pid: u32) -> Self {
+	pub fn from_proc_pid_cgroup(pid: u32) -> Result<Self, Error<'static>> {
 		let mut path = PathBuf::from("/proc");
 		path.push(pid.to_string());
 		path.push("cgroup");
-		let file_contents = fs::read_to_string(&path).unwrap();
+		let file_contents = fs::read_to_string(&path).map_err(|e| Error::ReadProcCGroup(pid, e.into()))?;
 		let Some(s) = file_contents.trim().strip_prefix("0::") else {
-			panic!("Error: Unexpected format in cgroup file. Are you using cgroups v1?\n\n{file_contents}");
+			return Err(Error::UnexpectedFormat(pid));
 		};
-		Self(PathBuf::from(s))
+		Ok(Self(PathBuf::from(s)))
 	}
 
 	/// Creates a [`CGroup`] from a path relative to the cgroup file system.
@@ -83,159 +88,177 @@ impl CGroup {
 		self.0.parent().map(Path::to_path_buf).map(Self)
 	}
 
-	fn cgroupfs_path(&self) -> PathBuf {
-		Path::new("/sys/fs/cgroup").join(self.0.strip_prefix("/").unwrap())
+	/// Returns this [`CGroup`] as a [`CGroupBorrowed`], which has the methods that access the cgroup file system.
+	pub fn as_borrowed(&self) -> CGroupBorrowed<'_> {
+		CGroupBorrowed(&self.0)
+	}
+}
+
+impl<'a> CGroupBorrowed<'a> {
+	/// Returns the parent of this [`CGroupBorrowed`] if there is one.
+	pub fn parent(self) -> Option<Self> {
+		self.0.parent().map(Self)
 	}
 
-	fn cgroupfs_path_if_exists(&self) -> Option<PathBuf> {
-		let path = self.cgroupfs_path();
-		path.try_exists().unwrap().then_some(path)
+	fn cgroupfs_path(self) -> Result<PathBuf, Error<'a>> {
+		Ok(Path::new("/sys/fs/cgroup").join(self.0.strip_prefix("/").map_err(|_| Error::NotAbsolute(self))?))
+	}
+
+	fn cgroupfs_path_if_exists(self) -> Result<Option<PathBuf>, Error<'a>> {
+		let path = self.cgroupfs_path()?;
+		Ok(path
+			.try_exists()
+			.map_err(|e| Error::CGroupFsIoError(self, e.into()))?
+			.then_some(path))
 	}
 
 	/// Creates the CGroup on the filesystem if it doesn't exist yet.
-	pub fn create(&self) {
-		let path = self.cgroupfs_path();
-		let exists = path.try_exists().unwrap();
+	pub fn create(self) -> Result<(), Error<'a>> {
+		let path = self.cgroupfs_path()?;
+		let exists = path.try_exists().map_err(|e| Error::CGroupFsIoError(self, e.into()))?;
 		if exists {
 			// Nothing to do
-			return;
+			return Ok(());
 		}
 		match fs::create_dir_all(&path) {
 			Ok(()) => (),
-			Err(e) => panic!("Error: While creating control group {self}: {e}"),
+			Err(e) => return Err(Error::Create(self, e.into())),
 		}
 		println!("Notice: Created control group {self}");
+		Ok(())
 	}
 
 	/// Classifies the given process ID into this [`CGroup`].
-	pub fn classify(&self, pid: u32) {
-		let Some(mut path) = self.cgroupfs_path_if_exists() else {
-			panic!("Error: Control group {self} does not exist");
+	pub fn classify(self, pid: u32) -> Result<(), Error<'a>> {
+		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
+			return Err(Error::NotFound(self));
 		};
 		path.push("cgroup.procs");
 		let mut f = match File::options().append(true).open(&path) {
 			Ok(f) => f,
 			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-				panic!("Error: Permission denied: cannot assign to control group {self}");
+				return Err(Error::AssignDenied(self));
 			}
-			Err(e) => panic!("Error: While assigning {pid} to control group {self}: {e}"),
+			Err(e) => return Err(Error::Assign(self, pid, e.into())),
 		};
 		match write!(&mut f, "{}", pid) {
-			Ok(()) => (),
-			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-				panic!("Error: Permission denied: cannot detach process from existing cgroup");
-			}
-			Err(e) => panic!("Error: While assigning {pid} to control group {self}: {e}"),
+			Ok(()) => Ok(()),
+			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(Error::DetachDenied),
+			Err(e) => Err(Error::Assign(self, pid, e.into())),
 		}
 	}
 
 	/// Classifies the current process into this [`CGroup`].
-	pub fn classify_current(&self) {
+	pub fn classify_current(self) -> Result<(), Error<'a>> {
 		self.classify(process::id())
 	}
 
 	/// Loads the controllers enabled for this [`CGroup`].
-	pub fn controllers(&self) -> Vec<String> {
-		let Some(mut path) = self.cgroupfs_path_if_exists() else {
-			panic!("Error: Control group {self} does not exist");
+	pub fn controllers(self) -> Result<Vec<String>, Error<'a>> {
+		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
+			return Err(Error::NotFound(self));
 		};
 		path.push("cgroup.controllers");
 		let mut f = match File::options().read(true).open(&path) {
 			Ok(f) => f,
-			Err(e) => panic!("Error: While loading the controllers of {self}: {e}"),
+			Err(e) => return Err(Error::LoadControllers(self, e.into())),
 		};
 		let mut contents = String::new();
-		f.read_to_string(&mut contents).unwrap();
-		contents.split_whitespace().map(ToString::to_string).collect()
+		f.read_to_string(&mut contents)
+			.map_err(|e| Error::LoadControllers(self, e.into()))?;
+		Ok(contents.split_whitespace().map(ToString::to_string).collect())
 	}
 
 	/// Returns whether the cgroup directly owns any processes.
-	pub fn has_processes(&self) -> bool {
-		let Some(mut path) = self.cgroupfs_path_if_exists() else {
-			panic!("Error: Control group {self} does not exist");
+	pub fn has_processes(self) -> Result<bool, Error<'a>> {
+		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
+			return Err(Error::NotFound(self));
 		};
 		path.push("cgroup.procs");
 		let mut f = match File::options().read(true).open(&path) {
 			Ok(f) => f,
-			Err(e) => panic!("Error: While loading the processes of {self}: {e}"),
+			Err(e) => return Err(Error::LoadProcesses(self, e.into())),
 		};
 		let mut contents = String::new();
-		f.read_to_string(&mut contents).unwrap();
-		!contents.trim().is_empty()
+		f.read_to_string(&mut contents)
+			.map_err(|e| Error::LoadProcesses(self, e.into()))?;
+		Ok(!contents.trim().is_empty())
 	}
 
 	/// Allow children of the current [`CGroup`] to set restrictions on the given controllers.
-	pub fn enable_subtree_control(&self, controller: &str) {
-		if self.has_processes() {
+	pub fn enable_subtree_control(self, controller: &'a str) -> Result<(), Error<'a>> {
+		if self.has_processes()? {
 			println!("Warning: Control group {self} owns one or more processes. Enabling controllers in children of nonempty control groups can cause unexpected behavior. For example, a domain cgroup might turned into a threaded domain. See <https://docs.kernel.org/admin-guide/cgroup-v2.html>")
 		}
-		self.enable_controller(controller);
-		let Some(mut path) = self.cgroupfs_path_if_exists() else {
-			panic!("Error: Control group {self} does not exist");
+		self.enable_controller(controller)?;
+		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
+			return Err(Error::NotFound(self));
 		};
 		path.push("cgroup.subtree_control");
 		let mut f = match File::options().append(true).open(&path) {
 			Ok(f) => f,
 			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-				panic!("Error: Permission denied: cannot change cgroup.subtree_control for control group {self}");
+				return Err(Error::SubtreeControlDenied(self));
 			}
-			Err(e) => panic!("Error: Opening {path:?}: {e}"),
+			Err(e) => return Err(Error::OpenSubtreeControl(self, e.into())),
 		};
 		// It seems that this needs to be written as one chunk
 		let str_to_write = format!("+{controller}");
 		match write!(&mut f, "{str_to_write}") {
 			Ok(()) => {
 				println!("Notice: Enabled controller \"{controller}\" for subgroups of {self}");
+				Ok(())
 			}
 			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-				panic!("Error: Permission denied: cannot enable controller \"{controller}\" in control group {self}");
+				Err(Error::EnableControllerDenied(self, controller))
 			}
-			Err(e) => panic!("Error: Writing to {path:?}: {e}"),
+			Err(e) => Err(Error::WriteSubtreeControl(self, e.into())),
 		}
 	}
 
 	/// Allow the current [`CGroup`] to set restrictions on the given controllers.
-	pub fn enable_controller(&self, controller: &str) {
-		let current_controllers = self.controllers();
+	pub fn enable_controller(self, controller: &'a str) -> Result<(), Error<'a>> {
+		let current_controllers = self.controllers()?;
 		if current_controllers.iter().any(|c| c == controller) {
 			// Nothing to do
-			return;
+			return Ok(());
 		}
 		let Some(parent) = self.parent() else {
-			panic!("Error: Controller \"{controller}\" not available on this system");
+			return Err(Error::ControllerUnavailable(controller));
 		};
-		parent.enable_subtree_control(controller);
+		parent.enable_subtree_control(controller)
 	}
 
 	/// Allow the current [`CGroup`] to set the given restriction.
-	pub fn enable_controller_for_restriction(&self, key: &str) {
-		let controller = key.split_once('.').unwrap().0;
+	pub fn enable_controller_for_restriction(self, key: &'a str) -> Result<(), Error<'a>> {
+		let controller = key.split_once('.').ok_or(Error::InvalidRestriction(key))?.0;
 		self.enable_controller(controller)
 	}
 
 	/// Sets a restriction based on the key (file name, like "cpu.max") and value (like "90000 100000").
 	///
 	/// See <https://docs.kernel.org/admin-guide/cgroup-v2.html>
-	pub fn set_restriction(&self, key: &str, value: &str) {
-		let Some(mut path) = self.cgroupfs_path_if_exists() else {
-			panic!("Error: Control group {self} does not exist");
+	pub fn set_restriction(self, key: &'a str, value: &str) -> Result<(), Error<'a>> {
+		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
+			return Err(Error::NotFound(self));
 		};
 		path.push(key);
 		let mut f = match File::options().write(true).open(&path) {
 			Ok(f) => f,
 			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-				panic!("Error: Permission denied: cannot set restriction {key} in control group {self}");
+				return Err(Error::RestrictionDenied(self, key));
 			}
 			Err(e) if e.kind() == io::ErrorKind::NotFound => {
-				panic!("Error: Restriction {key} is unavailable for control group {self}");
+				return Err(Error::RestrictionUnavailable(self, key));
 			}
-			Err(e) => panic!("Error: {e}"),
+			Err(e) => return Err(Error::OpenRestriction(e.into())),
 		};
 		match write!(&mut f, "{}", value) {
 			Ok(()) => {
 				println!("Notice: Restriction {key}=\"{value}\" set in control group {self}");
+				Ok(())
 			}
-			Err(e) => panic!("Error: While writing to {path:?}: {e}"),
+			Err(e) => Err(Error::WriteRestriction(self, key, e.into())),
 		}
 	}
 }
@@ -247,6 +270,12 @@ impl AsRef<Path> for CGroup {
 }
 
 impl fmt::Display for CGroup {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
+		self.0.display().fmt(f)
+	}
+}
+
+impl fmt::Display for CGroupBorrowed<'_> {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
 		self.0.display().fmt(f)
 	}

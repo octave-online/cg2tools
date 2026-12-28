@@ -26,6 +26,7 @@ categories = ["command-line-utilities", "os::linux-apis"]
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
 clap_lex = "1.1"
+displaydoc = "0.2.7"
 
 [dev-dependencies]
 insta = "1"
