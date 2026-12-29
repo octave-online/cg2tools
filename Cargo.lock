@@ -72,6 +72,7 @@ dependencies = [
  "clap_lex",
  "displaydoc",
  "insta",
+ "libc",
  "shlex",
 ]
 

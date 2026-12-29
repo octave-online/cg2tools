@@ -33,3 +33,4 @@ pub use cgroup::CGroup;
 pub use cgroup::CGroupBorrowed;
 pub use error::Error;
 pub use error::IoError;
+pub use error::Operation;

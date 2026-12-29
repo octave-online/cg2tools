@@ -54,64 +54,98 @@ impl fmt::Display for IoError {
 	}
 }
 
-/// An error from a control group operation. Its messages borrow the control group path and any names in the operation.
+/// What was being done in a control group when an error occurred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]
+#[non_exhaustive]
+pub enum Operation<'a> {
+	/// creating control group {0}
+	Create(&'a str),
+	/// looking up control group {0}
+	Lookup(&'a str),
+	/// reading {0}
+	Read(&'a str),
+	/// writing {0}
+	Write(&'a str),
+	/// enabling controller {0}
+	Enable(&'a str),
+}
+
+/// An error from a control group operation. Each variant stands for one cause, and its message says what to check.
 #[derive(Debug, Clone, Copy, Display)]
 #[non_exhaustive]
 pub enum Error<'a> {
-	/// While reading /proc/{0}/cgroup: {1}
+	/// unexpected error when reading /proc/{0}/cgroup: {1}
 	ReadProcCGroup(u32, IoError),
-	/// Unexpected format in /proc/{0}/cgroup. Are you using cgroups v1?
+	/// unexpected format in /proc/{0}/cgroup. Are you using cgroups v1?
 	UnexpectedFormat(u32),
-	/// Control group {0} is not an absolute path
+	/// control group {0} is not an absolute path
 	NotAbsolute(CGroupBorrowed<'a>),
-	/// While accessing control group {0}: {1}
-	CGroupFsIoError(CGroupBorrowed<'a>, IoError),
-	/// Control group {0} does not exist
-	NotFound(CGroupBorrowed<'a>),
-	/// While creating control group {0}: {1}
-	Create(CGroupBorrowed<'a>, IoError),
-	/// Permission denied: cannot assign to control group {0}
-	AssignDenied(CGroupBorrowed<'a>),
-	/// Permission denied: cannot detach process from existing cgroup
-	DetachDenied,
-	/// While assigning {1} to control group {0}: {2}
-	Assign(CGroupBorrowed<'a>, u32, IoError),
-	/// While loading the controllers of {0}: {1}
-	LoadControllers(CGroupBorrowed<'a>, IoError),
-	/// While loading the processes of {0}: {1}
-	LoadProcesses(CGroupBorrowed<'a>, IoError),
-	/// Permission denied: cannot change cgroup.subtree_control for control group {0}
-	SubtreeControlDenied(CGroupBorrowed<'a>),
-	/// Opening "/sys/fs/cgroup{0}/cgroup.subtree_control": {1}
-	OpenSubtreeControl(CGroupBorrowed<'a>, IoError),
-	/// Permission denied: cannot enable controller "{1}" in control group {0}
-	EnableControllerDenied(CGroupBorrowed<'a>, &'a str),
-	/// Writing to "/sys/fs/cgroup{0}/cgroup.subtree_control": {1}
-	WriteSubtreeControl(CGroupBorrowed<'a>, IoError),
-	/// Controller "{0}" not available on this system
+	/// control group {0} does not exist
+	GroupNotFound(CGroupBorrowed<'a>),
+	/// process {0} does not exist
+	ProcessNotFound(u32),
+	/// controller {0} is not available; check its name, and that the kernel or container provides it
 	ControllerUnavailable(&'a str),
-	/// Restriction {0} is not of the form CONTROLLER.RESTRICTION
+	/// restriction {0} is not of the form CONTROLLER.RESTRICTION
 	InvalidRestriction(&'a str),
-	/// Permission denied: cannot set restriction {1} in control group {0}
-	RestrictionDenied(CGroupBorrowed<'a>, &'a str),
-	/// Restriction {1} is unavailable for control group {0}
+	/// restriction {1} doesn't exist in control group {0}; check its name, and that its controller is enabled there
 	RestrictionUnavailable(CGroupBorrowed<'a>, &'a str),
-	/// {0}
-	OpenRestriction(IoError),
-	/// While writing to "/sys/fs/cgroup{0}/{1}": {2}
-	WriteRestriction(CGroupBorrowed<'a>, &'a str, IoError),
+	/// invalid value "{1}" for restriction {0}
+	InvalidRestrictionValue(&'a str, &'a str),
+	/// restriction {0} is read-only
+	ReadOnlyRestriction(&'a str),
+	/// permission denied when {1} in control group {0}
+	GroupPermissionDenied(CGroupBorrowed<'a>, Operation<'a>),
+	/// permission denied when writing {1} in control group {0}; if the group is delegated to you, its limits still belong to its parent, so set them on a child group instead
+	RestrictionPermissionDenied(CGroupBorrowed<'a>, &'a str),
+	/// permission denied when moving process {1} into control group {0}; this needs write access to cgroup.procs in the closest common ancestor of its old and new groups
+	MovePermissionDenied(CGroupBorrowed<'a>, u32),
+	/// control group {0} contains processes, so it can't enable controller {1} for its child groups; move them to a child group first, for example with `cg2util classify --auto {0}/main <PID>`
+	GroupHasProcesses(CGroupBorrowed<'a>, &'a str),
+	/// control group {0} can't hold processes because it enables controllers for its child groups; use a child group instead
+	GroupHasControllers(CGroupBorrowed<'a>),
+	/// the type of control group {0} doesn't allow {1}; see its cgroup.type
+	InvalidGroupType(CGroupBorrowed<'a>, Operation<'a>),
+	/// can't create control group {1} in control group {0}, because cgroup.max.descendants or cgroup.max.depth is reached there or in a parent group
+	GroupLimitReached(CGroupBorrowed<'a>, &'a str),
+	/// unexpected error when {1} in control group {0}: {2}
+	Io(CGroupBorrowed<'a>, Operation<'a>, IoError),
 }
 
 impl std::error::Error for Error<'_> {}
 
 #[cfg(test)]
 mod tests {
+	use super::Error;
 	use super::IoError;
+	use super::Operation;
 	use std::io;
 
 	#[test]
 	fn io_error_display_matches_os_error() {
 		let e = IoError::from(io::Error::from_raw_os_error(13));
 		assert_eq!(e.to_string(), io::Error::from_raw_os_error(13).to_string());
+	}
+
+	#[test]
+	fn operation_texts() {
+		assert_eq!(Operation::Create("b").to_string(), "creating control group b");
+		assert_eq!(Operation::Lookup("b").to_string(), "looking up control group b");
+		assert_eq!(Operation::Read("cgroup.procs").to_string(), "reading cgroup.procs");
+		assert_eq!(Operation::Write("memory.max").to_string(), "writing memory.max");
+		assert_eq!(Operation::Enable("io").to_string(), "enabling controller io");
+	}
+
+	#[test]
+	fn proc_cgroup_texts() {
+		let e = Error::ReadProcCGroup(42, IoError::from(io::Error::from_raw_os_error(13)));
+		assert_eq!(
+			e.to_string(),
+			"unexpected error when reading /proc/42/cgroup: Permission denied (os error 13)"
+		);
+		assert_eq!(
+			Error::UnexpectedFormat(42).to_string(),
+			"unexpected format in /proc/42/cgroup. Are you using cgroups v1?"
+		);
 	}
 }
