@@ -112,20 +112,22 @@ impl<'a> CGroupBorrowed<'a> {
 			.then_some(path))
 	}
 
-	/// Creates the CGroup on the filesystem if it doesn't exist yet.
-	pub fn create(self) -> Result<(), Error<'a>> {
+	/// Creates the CGroup on the filesystem if it doesn't exist yet. Returns true if it created it.
+	pub fn create(self) -> Result<bool, Error<'a>> {
 		let path = self.cgroupfs_path()?;
 		let exists = path.try_exists().map_err(|e| Error::CGroupFsIoError(self, e.into()))?;
 		if exists {
 			// Nothing to do
-			return Ok(());
+			return Ok(false);
 		}
-		match fs::create_dir_all(&path) {
-			Ok(()) => (),
-			Err(e) => return Err(Error::Create(self, e.into())),
+		if let Some(parent) = path.parent() {
+			fs::create_dir_all(parent).map_err(|e| Error::Create(self, e.into()))?;
 		}
-		println!("Notice: Created control group {self}");
-		Ok(())
+		match fs::create_dir(&path) {
+			Ok(()) => Ok(true),
+			Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+			Err(e) => Err(Error::Create(self, e.into())),
+		}
 	}
 
 	/// Classifies the given process ID into this [`CGroup`].
@@ -186,11 +188,10 @@ impl<'a> CGroupBorrowed<'a> {
 	}
 
 	/// Allow children of the current [`CGroup`] to set restrictions on the given controllers.
-	pub fn enable_subtree_control(self, controller: &'a str) -> Result<(), Error<'a>> {
-		if self.has_processes()? {
-			println!("Warning: Control group {self} owns one or more processes. Enabling controllers in children of nonempty control groups can cause unexpected behavior. For example, a domain cgroup might turned into a threaded domain. See <https://docs.kernel.org/admin-guide/cgroup-v2.html>")
-		}
-		self.enable_controller(controller)?;
+	///
+	/// Returns the groups where it enabled the controller, topmost first. The last one is always `self`, even if the controller was already enabled there.
+	pub fn enable_subtree_control(self, controller: &'a str) -> Result<Vec<CGroupBorrowed<'a>>, Error<'a>> {
+		let mut enabled = self.enable_controller(controller)?;
 		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
 			return Err(Error::NotFound(self));
 		};
@@ -206,8 +207,8 @@ impl<'a> CGroupBorrowed<'a> {
 		let str_to_write = format!("+{controller}");
 		match write!(&mut f, "{str_to_write}") {
 			Ok(()) => {
-				println!("Notice: Enabled controller \"{controller}\" for subgroups of {self}");
-				Ok(())
+				enabled.push(self);
+				Ok(enabled)
 			}
 			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
 				Err(Error::EnableControllerDenied(self, controller))
@@ -217,11 +218,13 @@ impl<'a> CGroupBorrowed<'a> {
 	}
 
 	/// Allow the current [`CGroup`] to set restrictions on the given controllers.
-	pub fn enable_controller(self, controller: &'a str) -> Result<(), Error<'a>> {
+	///
+	/// Returns the groups where the controller was newly enabled for their children, topmost first.
+	pub fn enable_controller(self, controller: &'a str) -> Result<Vec<CGroupBorrowed<'a>>, Error<'a>> {
 		let current_controllers = self.controllers()?;
 		if current_controllers.iter().any(|c| c == controller) {
 			// Nothing to do
-			return Ok(());
+			return Ok(Vec::new());
 		}
 		let Some(parent) = self.parent() else {
 			return Err(Error::ControllerUnavailable(controller));
@@ -230,7 +233,9 @@ impl<'a> CGroupBorrowed<'a> {
 	}
 
 	/// Allow the current [`CGroup`] to set the given restriction.
-	pub fn enable_controller_for_restriction(self, key: &'a str) -> Result<(), Error<'a>> {
+	///
+	/// Returns the groups where the controller was newly enabled for their children, topmost first.
+	pub fn enable_controller_for_restriction(self, key: &'a str) -> Result<Vec<CGroupBorrowed<'a>>, Error<'a>> {
 		let controller = key.split_once('.').ok_or(Error::InvalidRestriction(key))?.0;
 		self.enable_controller(controller)
 	}
@@ -254,10 +259,7 @@ impl<'a> CGroupBorrowed<'a> {
 			Err(e) => return Err(Error::OpenRestriction(e.into())),
 		};
 		match write!(&mut f, "{}", value) {
-			Ok(()) => {
-				println!("Notice: Restriction {key}=\"{value}\" set in control group {self}");
-				Ok(())
-			}
+			Ok(()) => Ok(()),
 			Err(e) => Err(Error::WriteRestriction(self, key, e.into())),
 		}
 	}
