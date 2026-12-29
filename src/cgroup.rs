@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::Error;
+use crate::Operation;
 use std::fmt;
 use std::fs;
 use std::fs::File;
@@ -42,7 +43,17 @@ impl CGroup {
 		let mut path = PathBuf::from("/proc");
 		path.push(pid.to_string());
 		path.push("cgroup");
-		let file_contents = fs::read_to_string(&path).map_err(|e| Error::ReadProcCGroup(pid, e.into()))?;
+		let file_contents = match fs::read_to_string(&path) {
+			Ok(s) => s,
+			Err(e) => {
+				// The file is also missing if /proc isn't mounted or the kernel has no cgroups. Then the process does exist.
+				let process_dir = PathBuf::from("/proc").join(pid.to_string());
+				if Path::new("/proc/self").exists() && !process_dir.exists() {
+					return Err(Error::ProcessNotFound(pid));
+				}
+				return Err(Error::ReadProcCGroup(pid, e.into()));
+			}
+		};
 		let Some(s) = file_contents.trim().strip_prefix("0::") else {
 			return Err(Error::UnexpectedFormat(pid));
 		};
@@ -104,49 +115,70 @@ impl<'a> CGroupBorrowed<'a> {
 		Ok(Path::new("/sys/fs/cgroup").join(self.0.strip_prefix("/").map_err(|_| Error::NotAbsolute(self))?))
 	}
 
+	/// Returns what an error should name if `operation` fails on this group's directory: the parent, and this group's name. Without a parent or a usable name, that's this group and ".".
+	fn locate(self, operation: fn(&'a str) -> Operation<'a>) -> (Self, Operation<'a>) {
+		match (self.parent(), self.0.file_name().and_then(|name| name.to_str())) {
+			(Some(parent), Some(name)) => (parent, operation(name)),
+			_ => (self, operation(".")),
+		}
+	}
+
+	fn io_error(self, operation: Operation<'a>, e: io::Error) -> Error<'a> {
+		match (e.kind(), operation) {
+			(io::ErrorKind::PermissionDenied, _) => Error::GroupPermissionDenied(self, operation),
+			(io::ErrorKind::WouldBlock, Operation::Create(name)) => Error::GroupLimitReached(self, name),
+			_ if e.raw_os_error() == Some(libc::EOPNOTSUPP) => Error::InvalidGroupType(self, operation),
+			_ => Error::Io(self, operation, e.into()),
+		}
+	}
+
 	fn cgroupfs_path_if_exists(self) -> Result<Option<PathBuf>, Error<'a>> {
 		let path = self.cgroupfs_path()?;
+		let (group, operation) = self.locate(Operation::Lookup);
 		Ok(path
 			.try_exists()
-			.map_err(|e| Error::CGroupFsIoError(self, e.into()))?
+			.map_err(|e| group.io_error(operation, e))?
 			.then_some(path))
 	}
 
 	/// Creates the CGroup on the filesystem if it doesn't exist yet. Returns true if it created it.
 	pub fn create(self) -> Result<bool, Error<'a>> {
 		let path = self.cgroupfs_path()?;
-		let exists = path.try_exists().map_err(|e| Error::CGroupFsIoError(self, e.into()))?;
+		let (group, operation) = self.locate(Operation::Lookup);
+		let exists = path.try_exists().map_err(|e| group.io_error(operation, e))?;
 		if exists {
 			// Nothing to do
 			return Ok(false);
 		}
-		if let Some(parent) = path.parent() {
-			fs::create_dir_all(parent).map_err(|e| Error::Create(self, e.into()))?;
+		if let Some(parent) = self.parent() {
+			parent.create()?;
 		}
 		match fs::create_dir(&path) {
 			Ok(()) => Ok(true),
 			Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-			Err(e) => Err(Error::Create(self, e.into())),
+			Err(e) => {
+				let (group, operation) = self.locate(Operation::Create);
+				Err(group.io_error(operation, e))
+			}
 		}
 	}
 
 	/// Classifies the given process ID into this [`CGroup`].
 	pub fn classify(self, pid: u32) -> Result<(), Error<'a>> {
 		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
-			return Err(Error::NotFound(self));
+			return Err(Error::GroupNotFound(self));
 		};
 		path.push("cgroup.procs");
-		let mut f = match File::options().append(true).open(&path) {
-			Ok(f) => f,
-			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-				return Err(Error::AssignDenied(self));
-			}
-			Err(e) => return Err(Error::Assign(self, pid, e.into())),
-		};
+		let mut f = File::options()
+			.append(true)
+			.open(&path)
+			.map_err(|e| self.io_error(Operation::Write("cgroup.procs"), e))?;
 		match write!(&mut f, "{}", pid) {
 			Ok(()) => Ok(()),
-			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(Error::DetachDenied),
-			Err(e) => Err(Error::Assign(self, pid, e.into())),
+			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(Error::MovePermissionDenied(self, pid)),
+			Err(e) if e.kind() == io::ErrorKind::ResourceBusy => Err(Error::GroupHasControllers(self)),
+			Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Err(Error::ProcessNotFound(pid)),
+			Err(e) => Err(self.io_error(Operation::Write("cgroup.procs"), e)),
 		}
 	}
 
@@ -158,32 +190,32 @@ impl<'a> CGroupBorrowed<'a> {
 	/// Loads the controllers enabled for this [`CGroup`].
 	pub fn controllers(self) -> Result<Vec<String>, Error<'a>> {
 		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
-			return Err(Error::NotFound(self));
+			return Err(Error::GroupNotFound(self));
 		};
 		path.push("cgroup.controllers");
-		let mut f = match File::options().read(true).open(&path) {
-			Ok(f) => f,
-			Err(e) => return Err(Error::LoadControllers(self, e.into())),
-		};
+		let mut f = File::options()
+			.read(true)
+			.open(&path)
+			.map_err(|e| self.io_error(Operation::Read("cgroup.controllers"), e))?;
 		let mut contents = String::new();
 		f.read_to_string(&mut contents)
-			.map_err(|e| Error::LoadControllers(self, e.into()))?;
+			.map_err(|e| self.io_error(Operation::Read("cgroup.controllers"), e))?;
 		Ok(contents.split_whitespace().map(ToString::to_string).collect())
 	}
 
 	/// Returns whether the cgroup directly owns any processes.
 	pub fn has_processes(self) -> Result<bool, Error<'a>> {
 		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
-			return Err(Error::NotFound(self));
+			return Err(Error::GroupNotFound(self));
 		};
 		path.push("cgroup.procs");
-		let mut f = match File::options().read(true).open(&path) {
-			Ok(f) => f,
-			Err(e) => return Err(Error::LoadProcesses(self, e.into())),
-		};
+		let mut f = File::options()
+			.read(true)
+			.open(&path)
+			.map_err(|e| self.io_error(Operation::Read("cgroup.procs"), e))?;
 		let mut contents = String::new();
 		f.read_to_string(&mut contents)
-			.map_err(|e| Error::LoadProcesses(self, e.into()))?;
+			.map_err(|e| self.io_error(Operation::Read("cgroup.procs"), e))?;
 		Ok(!contents.trim().is_empty())
 	}
 
@@ -193,16 +225,13 @@ impl<'a> CGroupBorrowed<'a> {
 	pub fn enable_subtree_control(self, controller: &'a str) -> Result<Vec<CGroupBorrowed<'a>>, Error<'a>> {
 		let mut enabled = self.enable_controller(controller)?;
 		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
-			return Err(Error::NotFound(self));
+			return Err(Error::GroupNotFound(self));
 		};
 		path.push("cgroup.subtree_control");
-		let mut f = match File::options().append(true).open(&path) {
-			Ok(f) => f,
-			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-				return Err(Error::SubtreeControlDenied(self));
-			}
-			Err(e) => return Err(Error::OpenSubtreeControl(self, e.into())),
-		};
+		let mut f = File::options()
+			.append(true)
+			.open(&path)
+			.map_err(|e| self.io_error(Operation::Enable(controller), e))?;
 		// It seems that this needs to be written as one chunk
 		let str_to_write = format!("+{controller}");
 		match write!(&mut f, "{str_to_write}") {
@@ -210,10 +239,8 @@ impl<'a> CGroupBorrowed<'a> {
 				enabled.push(self);
 				Ok(enabled)
 			}
-			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-				Err(Error::EnableControllerDenied(self, controller))
-			}
-			Err(e) => Err(Error::WriteSubtreeControl(self, e.into())),
+			Err(e) if e.kind() == io::ErrorKind::ResourceBusy => Err(Error::GroupHasProcesses(self, controller)),
+			Err(e) => Err(self.io_error(Operation::Enable(controller), e)),
 		}
 	}
 
@@ -243,26 +270,44 @@ impl<'a> CGroupBorrowed<'a> {
 	/// Sets a restriction based on the key (file name, like "cpu.max") and value (like "90000 100000").
 	///
 	/// See <https://docs.kernel.org/admin-guide/cgroup-v2.html>
-	pub fn set_restriction(self, key: &'a str, value: &str) -> Result<(), Error<'a>> {
+	pub fn set_restriction(self, key: &'a str, value: &'a str) -> Result<(), Error<'a>> {
 		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
-			return Err(Error::NotFound(self));
+			return Err(Error::GroupNotFound(self));
 		};
 		path.push(key);
 		let mut f = match File::options().write(true).open(&path) {
 			Ok(f) => f,
+			Err(e) if e.kind() == io::ErrorKind::PermissionDenied && readonly(&path) => {
+				return Err(Error::ReadOnlyRestriction(key));
+			}
 			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-				return Err(Error::RestrictionDenied(self, key));
+				return Err(Error::RestrictionPermissionDenied(self, key));
 			}
 			Err(e) if e.kind() == io::ErrorKind::NotFound => {
 				return Err(Error::RestrictionUnavailable(self, key));
 			}
-			Err(e) => return Err(Error::OpenRestriction(e.into())),
+			Err(e) => return Err(Error::Io(self, Operation::Write(key), e.into())),
 		};
 		match write!(&mut f, "{}", value) {
 			Ok(()) => Ok(()),
-			Err(e) => Err(Error::WriteRestriction(self, key, e.into())),
+			Err(e)
+				if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput)
+					&& readonly(&path) =>
+			{
+				Err(Error::ReadOnlyRestriction(key))
+			}
+			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(Error::RestrictionPermissionDenied(self, key)),
+			Err(e) if e.kind() == io::ErrorKind::InvalidInput || e.raw_os_error() == Some(libc::ERANGE) => {
+				Err(Error::InvalidRestrictionValue(key, value))
+			}
+			Err(e) => Err(Error::Io(self, Operation::Write(key), e.into())),
 		}
 	}
+}
+
+/// Returns true if the file has no write permission bits, so that no one can write it. Only called after a failed write.
+fn readonly(path: &Path) -> bool {
+	fs::metadata(path).is_ok_and(|m| m.permissions().readonly())
 }
 
 impl AsRef<Path> for CGroup {
@@ -280,5 +325,36 @@ impl fmt::Display for CGroup {
 impl fmt::Display for CGroupBorrowed<'_> {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
 		self.0.display().fmt(f)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use crate::CGroup;
+
+	#[test]
+	fn relative_path_is_not_absolute() {
+		let cgroup = CGroup::from_cgroup_path("relative");
+		let e = cgroup.as_borrowed().controllers().unwrap_err();
+		assert_eq!(e.to_string(), "control group relative is not an absolute path");
+	}
+
+	#[test]
+	fn restriction_without_restriction_name_is_invalid() {
+		let cgroup = CGroup::from_cgroup_path("/a");
+		let e = cgroup
+			.as_borrowed()
+			.enable_controller_for_restriction("memory")
+			.unwrap_err();
+		assert_eq!(
+			e.to_string(),
+			"restriction memory is not of the form CONTROLLER.RESTRICTION"
+		);
+	}
+
+	#[test]
+	fn process_above_highest_pid_does_not_exist() {
+		let e = CGroup::from_proc_pid_cgroup(4194305).unwrap_err();
+		assert_eq!(e.to_string(), "process 4194305 does not exist");
 	}
 }

@@ -28,6 +28,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::path::PathBuf;
@@ -139,6 +140,27 @@ fn err(o: &Output) -> String {
 	String::from_utf8_lossy(&o.stderr).to_string()
 }
 
+/// Checks the exit code, and that the last line of stderr is `tool: message`.
+fn assert_failure(o: &Output, tool: &str, code: i32, message: &str) {
+	let stderr = err(o);
+	assert_eq!(o.status.code(), Some(code), "{stderr}");
+	let expected = format!("{tool}: {message}");
+	assert_eq!(stderr.lines().last(), Some(expected.as_str()), "{stderr}");
+}
+
+/// The path that a tool shows for a group that the test named as `../NAME`. Tools don't normalize `..`.
+fn group_path(name: &str) -> String {
+	format!(
+		"/{}/runner/../{name}",
+		root().strip_prefix("/sys/fs/cgroup").unwrap().display()
+	)
+}
+
+/// The user ID that owns `/proc/PID`, which is the user the process runs as.
+fn owner(pid: &str) -> u32 {
+	fs::metadata(format!("/proc/{pid}")).unwrap().uid()
+}
+
 fn wait_for(cond: impl Fn() -> bool) {
 	for _ in 0..500 {
 		if cond() {
@@ -198,8 +220,15 @@ fn rejected_move_does_not_run_command() {
 	assert!(read("busy/cgroup.subtree_control").contains("memory"));
 	let marker = marker("t4");
 	let o = exec(&["../busy", "touch", marker.to_str().unwrap()]);
-	assert_error_line(&o, "cg2exec", 125);
-	assert!(err(&o).contains("Device or resource busy"));
+	assert_failure(
+		&o,
+		"cg2exec",
+		125,
+		&format!(
+			"control group {} can't hold processes because it enables controllers for its child groups; use a child group instead",
+			group_path("busy")
+		),
+	);
 	assert_eq!(out(&o), "");
 	assert!(!marker.exists());
 }
@@ -323,4 +352,307 @@ fn concurrent_create_reports_one_creation() {
 			.count();
 		assert_eq!(created, 1, "race{i}");
 	}
+}
+
+struct Kill(Child);
+
+impl Drop for Kill {
+	fn drop(&mut self) {
+		let _ = self.0.kill();
+		let _ = self.0.wait();
+	}
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn classify_nonexistent_pid_fails() {
+	util(&["create", "../e2"]);
+	let o = cg2util(&["classify", "../e2", "4194304"]);
+	assert_error_line(&o, "cg2util", 1);
+	assert_eq!(err(&o), "cg2util: process 4194304 does not exist\n");
+	assert_eq!(read("e2/cgroup.procs"), "");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restrict_auto_refuses_group_with_processes() {
+	util(&["create", "../e3"]);
+	let sleeper = Kill(Command::new("sleep").arg("60").spawn().unwrap());
+	let pid = sleeper.0.id().to_string();
+	util(&["classify", "../e3", pid.as_str()]);
+	let o = cg2util(&["restrict", "--auto", "../e3/child", "memory.max=64M"]);
+	let main = format!("{}/main", group_path("e3"));
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		&format!(
+			"control group {} contains processes, so it can't enable controller memory for its child groups; move them to a child group first, for example with `cg2util classify --auto {main} <PID>`",
+			group_path("e3")
+		),
+	);
+	assert_eq!(read("e3/cgroup.subtree_control"), "");
+	util(&["classify", "--auto", &main, pid.as_str()]);
+	assert_eq!(read("e3/main/cgroup.procs"), pid);
+	util(&["restrict", "--auto", "../e3/child", "memory.max=64M"]);
+	assert_eq!(read("e3/child/memory.max"), "67108864");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restriction_file_must_exist() {
+	util(&["create", "../e4"]);
+	let o = cg2util(&["restrict", "../e4", "memory.bogus=1"]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		&format!(
+			"restriction memory.bogus doesn't exist in control group {}; check its name, and that its controller is enabled there",
+			group_path("e4")
+		),
+	);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restriction_of_disabled_controller_is_unknown() {
+	util(&["create", "../e10"]);
+	let o = cg2util(&["restrict", "../e10", "io.weight=100"]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		&format!(
+			"restriction io.weight doesn't exist in control group {}; check its name, and that its controller is enabled there",
+			group_path("e10")
+		),
+	);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restriction_value_that_is_not_a_number_is_invalid() {
+	let o = cg2util(&["restrict", "--auto", "../e11", "memory.max=banana"]);
+	assert_failure(&o, "cg2util", 1, r#"invalid value "banana" for restriction memory.max"#);
+	assert_eq!(read("e11/memory.max"), "max");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restriction_value_out_of_range_is_invalid() {
+	let o = cg2util(&["restrict", "--auto", "../e12", "cpu.weight=0"]);
+	assert_failure(&o, "cg2util", 1, r#"invalid value "0" for restriction cpu.weight"#);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restriction_of_read_only_file_is_read_only() {
+	util(&["create", "../e13"]);
+	let o = cg2util(&["restrict", "../e13", "memory.current=1"]);
+	assert_failure(&o, "cg2util", 1, "restriction memory.current is read-only");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn move_outside_delegation_is_permission_denied() {
+	if owner("self") == 0 || owner("1") == owner("self") {
+		return;
+	}
+	util(&["create", "../e14"]);
+	let o = cg2util(&["classify", "../e14", "1"]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		&format!(
+			"permission denied when moving process 1 into control group {}; this needs write access to cgroup.procs in the closest common ancestor of its old and new groups",
+			group_path("e14")
+		),
+	);
+	assert_eq!(read("e14/cgroup.procs"), "");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn create_outside_delegation_is_permission_denied() {
+	if owner("self") == 0 {
+		return;
+	}
+	let o = cg2util(&["create", "/nope-9c/x"]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		"permission denied when creating control group nope-9c in control group /",
+	);
+	assert!(!Path::new("/sys/fs/cgroup/nope-9c").exists());
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn group_under_a_file_is_unexpected_error() {
+	util(&["create", "../e16"]);
+	let o = cg2util(&["create", "../e16/cgroup.procs/x"]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		&format!(
+			"unexpected error when looking up control group x in control group {}: Not a directory (os error 20)",
+			group_path("e16/cgroup.procs")
+		),
+	);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn unknown_controller_fails() {
+	util(&["create", "../e7"]);
+	let o = cg2util(&["control", "../e7", "+bogus"]);
+	assert_error_line(&o, "cg2util", 1);
+	assert_eq!(
+		err(&o),
+		"cg2util: controller bogus is not available; check its name, and that the kernel or container provides it\n"
+	);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn invalid_group_type_is_explained() {
+	util(&["create", "../e8/threaded"]);
+	util(&["create", "../e8/invalid"]);
+	fs::write(root().join("e8/threaded/cgroup.type"), "threaded").unwrap();
+	assert_eq!(read("e8/invalid/cgroup.type"), "domain invalid");
+	let o = exec(&["../e8/invalid", "echo", "ran"]);
+	assert_failure(
+		&o,
+		"cg2exec",
+		125,
+		&format!(
+			"the type of control group {} doesn't allow writing cgroup.procs; see its cgroup.type",
+			group_path("e8/invalid")
+		),
+	);
+	assert_eq!(out(&o), "");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn cg2exec_refuses_root_group_for_ordinary_user() {
+	if owner("self") == 0 {
+		return;
+	}
+	let o = exec(&["/", "echo", "ran"]);
+	assert_failure(
+		&o,
+		"cg2exec",
+		125,
+		"permission denied when writing cgroup.procs in control group /",
+	);
+	assert_eq!(out(&o), "");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restriction_of_ancestor_is_permission_denied() {
+	if owner("self") == 0 {
+		return;
+	}
+	let me = owner("self");
+	let ancestor = root()
+		.ancestors()
+		.skip(1)
+		.find(|dir| fs::metadata(dir.join("memory.max")).is_ok_and(|m| m.uid() != me));
+	let Some(ancestor) = ancestor else {
+		return;
+	};
+	let group = format!("/{}", ancestor.strip_prefix("/sys/fs/cgroup").unwrap().display());
+	let o = cg2util(&["restrict", &group, "memory.max=max"]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		&format!(
+			"permission denied when writing memory.max in control group {group}; if the group is delegated to you, its limits still belong to its parent, so set them on a child group instead"
+		),
+	);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn group_limit_is_explained() {
+	util(&["create", "../e22"]);
+	fs::write(root().join("e22/cgroup.max.descendants"), "0").unwrap();
+	let o = cg2util(&["create", "../e22/child"]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		&format!(
+			"can't create control group child in control group {}, because cgroup.max.descendants or cgroup.max.depth is reached there or in a parent group",
+			group_path("e22")
+		),
+	);
+	assert!(!root().join("e22/child").exists());
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn threaded_domain_cannot_enable_children_controllers() {
+	util(&["create", "../e21"]);
+	util(&["create", "../e21/sub"]);
+	fs::write(root().join("e21/sub/cgroup.type"), "threaded").unwrap();
+	assert_eq!(read("e21/cgroup.type"), "domain threaded");
+	let o = cg2util(&["restrict", "--auto", "../e21/child", "memory.max=64M"]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		&format!(
+			"the type of control group {} doesn't allow enabling controller memory; see its cgroup.type",
+			group_path("e21")
+		),
+	);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn enable_without_permission_is_denied() {
+	if owner("self") == 0 {
+		return;
+	}
+	let top = fs::read_to_string("/sys/fs/cgroup/cgroup.controllers").unwrap();
+	let unit = fs::read_to_string(root().join("cgroup.controllers")).unwrap();
+	let Some(controller) = top
+		.split_whitespace()
+		.find(|c| !unit.split_whitespace().any(|u| u == *c))
+	else {
+		return;
+	};
+	if fs::metadata("/sys/fs/cgroup/cgroup.subtree_control").unwrap().uid() == owner("self") {
+		return;
+	}
+	let o = cg2util(&["control", "..", &format!("+{controller}")]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		&format!("permission denied when enabling controller {controller} in control group /"),
+	);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restriction_of_root_group_is_unknown() {
+	if Path::new("/sys/fs/cgroup/memory.max").exists() {
+		return;
+	}
+	let o = cg2util(&["restrict", "/", "memory.max=1G"]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		"restriction memory.max doesn't exist in control group /; check its name, and that its controller is enabled there",
+	);
 }
