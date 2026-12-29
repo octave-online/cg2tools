@@ -269,6 +269,16 @@ fn classify_into_missing_group_fails() {
 
 #[test]
 #[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn control_prints_only_the_result_to_stdout() {
+	let o = cg2util(&["control", "--auto", "../e6"]);
+	assert!(o.status.success(), "{}", err(&o));
+	assert_eq!(out(&o).lines().count(), 1, "{}", out(&o));
+	assert!(out(&o).starts_with("Controllers enabled in "));
+	assert!(err(&o).starts_with("Notice: Created control group "));
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
 fn control_write_failure_is_an_error() {
 	let o = Command::new(env!("CARGO_BIN_EXE_cg2util"))
 		.args(["control", "."])
@@ -276,4 +286,41 @@ fn control_write_failure_is_an_error() {
 		.output()
 		.unwrap();
 	assert_error_line(&o, "cg2util", 1);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restrict_auto_survives_unwritable_stderr() {
+	root();
+	let status = Command::new(env!("CARGO_BIN_EXE_cg2util"))
+		.args(["restrict", "--auto", "../e9/child", "memory.max=64M"])
+		.stderr(fs::OpenOptions::new().write(true).open("/dev/full").unwrap())
+		.status()
+		.unwrap();
+	assert_eq!(status.code(), Some(0));
+	assert_eq!(read("e9/child/memory.max"), "67108864");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn concurrent_create_reports_one_creation() {
+	root();
+	for i in 0..60 {
+		let name = format!("../race{i}");
+		let children: Vec<Child> = (0..8)
+			.map(|_| {
+				Command::new(env!("CARGO_BIN_EXE_cg2util"))
+					.args(["create", &name])
+					.stderr(Stdio::piped())
+					.spawn()
+					.unwrap()
+			})
+			.collect();
+		let created = children
+			.into_iter()
+			.map(|c| c.wait_with_output().unwrap())
+			.filter(|o| err(o).contains("Notice: Created control group"))
+			.count();
+		assert_eq!(created, 1, "race{i}");
+	}
 }

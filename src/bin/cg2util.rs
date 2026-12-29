@@ -14,6 +14,7 @@
 
 use cg2tools::internal;
 use cg2tools::CGroup;
+use cg2tools::CGroupBorrowed;
 use clap::Args;
 use clap::Parser;
 use clap::Subcommand;
@@ -152,12 +153,18 @@ fn main() {
 	match args.command {
 		Command::Create(cmd_args) => {
 			cgroup.append(&cmd_args.cgroup);
-			cgroup.as_borrowed().create().unwrap_or_else(fatal);
+			let created = cgroup.as_borrowed().create().unwrap_or_else(fatal);
+			if created {
+				print_group_created(&cgroup);
+			}
 		}
 		Command::Classify(cmd_args) => {
 			cgroup.append(&cmd_args.cgroup);
 			if cmd_args.auto {
-				cgroup.as_borrowed().create().unwrap_or_else(fatal);
+				let created = cgroup.as_borrowed().create().unwrap_or_else(fatal);
+				if created {
+					print_group_created(&cgroup);
+				}
 			}
 			for pid in cmd_args.pids {
 				cgroup.as_borrowed().classify(pid).unwrap_or_else(fatal);
@@ -177,19 +184,28 @@ fn main() {
 			let controllers = inherit_cgroup.as_borrowed().controllers().unwrap_or_else(fatal);
 			cgroup.append(&cmd_args.cgroup);
 			if cmd_args.auto {
-				cgroup.as_borrowed().create().unwrap_or_else(fatal);
+				let created = cgroup.as_borrowed().create().unwrap_or_else(fatal);
+				if created {
+					print_group_created(&cgroup);
+				}
 			}
 			for controller in controllers {
-				cgroup
+				let groups = cgroup
 					.as_borrowed()
 					.enable_controller(&controller)
 					.unwrap_or_else(fatal);
+				for group in groups {
+					print_controller_enabled(group, &controller);
+				}
 			}
 		}
 		Command::Control(cmd_args) if cmd_args.control.controllers.is_empty() => {
 			cgroup.append(&cmd_args.cgroup);
 			if cmd_args.auto {
-				cgroup.as_borrowed().create().unwrap_or_else(fatal);
+				let created = cgroup.as_borrowed().create().unwrap_or_else(fatal);
+				if created {
+					print_group_created(&cgroup);
+				}
 			}
 			let controllers = cgroup.as_borrowed().controllers().unwrap_or_else(fatal);
 			writeln!(io::stdout(), "Controllers enabled in {cgroup}: {controllers:?}")
@@ -198,31 +214,60 @@ fn main() {
 		Command::Control(cmd_args) => {
 			cgroup.append(&cmd_args.cgroup);
 			if cmd_args.auto {
-				cgroup.as_borrowed().create().unwrap_or_else(fatal);
+				let created = cgroup.as_borrowed().create().unwrap_or_else(fatal);
+				if created {
+					print_group_created(&cgroup);
+				}
 			}
 			for controller in cmd_args.control.controllers {
-				cgroup
+				let groups = cgroup
 					.as_borrowed()
 					.enable_controller(&controller.name)
 					.unwrap_or_else(fatal);
+				for group in groups {
+					print_controller_enabled(group, &controller.name);
+				}
 			}
 		}
 		Command::Restrict(cmd_args) => {
 			cgroup.append(&cmd_args.cgroup);
 			if cmd_args.auto {
-				cgroup.as_borrowed().create().unwrap_or_else(fatal);
+				let created = cgroup.as_borrowed().create().unwrap_or_else(fatal);
+				if created {
+					print_group_created(&cgroup);
+				}
 			}
 			for (key, value) in cmd_args.restrictions.iter() {
 				if cmd_args.auto {
-					cgroup
+					let controller = key.split_once('.').map_or(key.as_str(), |(c, _)| c);
+					let groups = cgroup
 						.as_borrowed()
 						.enable_controller_for_restriction(key)
 						.unwrap_or_else(fatal);
+					for group in groups {
+						print_controller_enabled(group, controller);
+					}
 				}
 				cgroup.as_borrowed().set_restriction(key, value).unwrap_or_else(fatal);
+				internal::print_stderr(format_args!(
+					"Notice: Restriction {key}=\"{value}\" set in control group {cgroup}"
+				));
 			}
 		}
 	}
+}
+
+fn print_group_created(cgroup: &CGroup) {
+	internal::print_stderr(format_args!("Notice: Created control group {cgroup}"));
+}
+
+fn print_controller_enabled(group: CGroupBorrowed<'_>, controller: &str) {
+	if matches!(group.has_processes(), Ok(true)) {
+		internal::print_stderr(format_args!("Warning: Control group {group} owns one or more processes. Enabling controllers in children of nonempty control groups can cause unexpected behavior. For example, a domain cgroup might turned into a threaded domain. See <https://docs.kernel.org/admin-guide/cgroup-v2.html>"));
+	}
+	internal::print_stderr(format_args!(
+		"Notice: Enabled controller \"{controller}\" for subgroups of {group}"
+	));
 }
 
 #[test]
