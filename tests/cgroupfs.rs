@@ -702,3 +702,14 @@ fn exec_above_root_is_outside_root_and_does_not_run() {
 	assert_eq!(out(&o), "");
 	assert!(!marker.exists());
 }
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn empty_group_name_is_rejected() {
+	let o = cg2util(&["create", ""]);
+	assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+	assert_eq!(
+		err(&o),
+		"error: invalid value '' for '<CGROUP>': the name is empty\n\nFor more information, try '--help'.\n"
+	);
+}

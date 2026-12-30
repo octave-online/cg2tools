@@ -32,14 +32,14 @@ struct Cli {
 #[derive(Args, Debug)]
 struct CreateCommand {
 	/// Name of the control group. May be relative (appended to the control group of the current process) or absolute (starting with "/").
-	#[arg()]
+	#[arg(value_parser = parse_name)]
 	cgroup: String,
 }
 
 #[derive(Args, Debug)]
 struct ClassifyCommand {
 	/// Name of the control group. May be relative (appended to the control group of the current process) or absolute (starting with "/").
-	#[arg()]
+	#[arg(value_parser = parse_name)]
 	cgroup: String,
 
 	/// Process IDs to reclassify.
@@ -54,7 +54,7 @@ struct ClassifyCommand {
 #[derive(Args, Debug)]
 struct ControlCommand {
 	/// Name of the control group. May be relative (appended to the control group of the current process) or absolute (starting with "/").
-	#[arg()]
+	#[arg(value_parser = parse_name)]
 	cgroup: String,
 
 	#[command(flatten)]
@@ -73,7 +73,7 @@ struct ControlList {
 	controllers: Vec<ControllerFlag>,
 
 	/// Inherit all control from the specified control group, relative to the control group of the current process.
-	#[arg(long, value_name = "CGROUP")]
+	#[arg(long, value_name = "CGROUP", value_parser = parse_name)]
 	inherit: Option<String>,
 }
 
@@ -97,7 +97,7 @@ fn parse_controller_flag(input: &str) -> Result<ControllerFlag, &'static str> {
 #[derive(Args, Debug)]
 struct RestrictCommand {
 	/// Name of the control group. May be relative (appended to the control group of the current process) or absolute (starting with "/").
-	#[arg()]
+	#[arg(value_parser = parse_name)]
 	cgroup: String,
 
 	/// Restrictions to apply in file=value format, such as "cpu.weight=150". See <https://docs.kernel.org/admin-guide/cgroup-v2.html>
@@ -107,6 +107,13 @@ struct RestrictCommand {
 	/// Create the control group if it doesn't exist yet and enable the required controllers if they aren't enabled yet.
 	#[arg(long)]
 	auto: bool,
+}
+
+fn parse_name(input: &str) -> Result<String, &'static str> {
+	if input.is_empty() {
+		return Err("the name is empty");
+	}
+	Ok(input.to_string())
 }
 
 fn parse_key_value(input: &str) -> Result<(String, String), &'static str> {
@@ -283,6 +290,7 @@ fn test_cli_create() {
 	insta::assert_debug_snapshot!(cli("cg2util --auto create grp"));
 	insta::assert_debug_snapshot!(cli("cg2util create --auto grp"));
 	insta::assert_debug_snapshot!(cli("cg2util create grp --auto"));
+	insta::assert_debug_snapshot!(cli("cg2util create \"\""));
 }
 
 #[test]
@@ -301,6 +309,7 @@ fn test_cli_classify() {
 	insta::assert_debug_snapshot!(cli("cg2util classify --auto grp 123"));
 	insta::assert_debug_snapshot!(cli("cg2util classify grp --auto 123"));
 	insta::assert_debug_snapshot!(cli("cg2util classify grp 123 --auto"));
+	insta::assert_debug_snapshot!(cli("cg2util classify \"\" 123"));
 }
 
 #[test]
@@ -327,6 +336,8 @@ fn test_cli_control() {
 	insta::assert_debug_snapshot!(cli("cg2util control grp --inherit=igrp"));
 	insta::assert_debug_snapshot!(cli("cg2util control grp --inherit igrp +cpu"));
 	insta::assert_debug_snapshot!(cli("cg2util control grp --inherit +cpu"));
+	insta::assert_debug_snapshot!(cli("cg2util control \"\""));
+	insta::assert_debug_snapshot!(cli("cg2util control grp --inherit \"\""));
 }
 
 #[test]
@@ -347,4 +358,5 @@ fn test_cli_restrict() {
 	insta::assert_debug_snapshot!(cli("cg2util restrict --auto grp cpu.max=90000"));
 	insta::assert_debug_snapshot!(cli("cg2util restrict grp --auto cpu.max=90000"));
 	insta::assert_debug_snapshot!(cli("cg2util restrict grp cpu.max=90000 --auto"));
+	insta::assert_debug_snapshot!(cli("cg2util restrict \"\" cpu.max=90000"));
 }
