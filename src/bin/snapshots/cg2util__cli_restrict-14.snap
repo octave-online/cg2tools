@@ -1,0 +1,7 @@
+---
+source: src/bin/cg2util.rs
+expression: "cli(\"cg2util restrict \\\"\\\" cpu.max=90000\")"
+---
+Err(
+    "error: invalid value '' for '<CGROUP>': the name is empty\n\nFor more information, try '--help'.\n",
+)
