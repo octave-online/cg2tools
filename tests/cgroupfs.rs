@@ -148,12 +148,9 @@ fn assert_failure(o: &Output, tool: &str, code: i32, message: &str) {
 	assert_eq!(stderr.lines().last(), Some(expected.as_str()), "{stderr}");
 }
 
-/// The path that a tool shows for a group that the test named as `../NAME`. Tools don't normalize `..`.
+/// The path that a tool shows for a group that the test named as `../NAME`. The tools resolve `..` by name, so `runner` doesn't appear.
 fn group_path(name: &str) -> String {
-	format!(
-		"/{}/runner/../{name}",
-		root().strip_prefix("/sys/fs/cgroup").unwrap().display()
-	)
+	format!("/{}/{name}", root().strip_prefix("/sys/fs/cgroup").unwrap().display())
 }
 
 /// The user ID that owns `/proc/PID`, which is the user the process runs as.
@@ -655,4 +652,53 @@ fn restriction_of_root_group_is_unknown() {
 		1,
 		"restriction memory.max doesn't exist in control group /; check its name, and that its controller is enabled there",
 	);
+}
+
+/// A name that goes one `..` above the root from the test's own group, then to `cg2-escape`.
+fn escape_name() -> String {
+	root();
+	let me = fs::read_to_string("/proc/self/cgroup").unwrap();
+	let path = me.trim().strip_prefix("0::").unwrap();
+	let depth = path.split('/').filter(|part| !part.is_empty()).count();
+	format!("{}cg2-escape", "../".repeat(depth + 1))
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restrict_auto_resolves_dot_dot() {
+	util(&["create", "../t9"]);
+	util(&["create", "../t9/g/sub"]);
+	util(&["restrict", "--auto", "../t9/g/sub/..", "memory.max=64M"]);
+	assert_eq!(read("t9/g/memory.max"), "67108864");
+	assert_eq!(read("t9/g/cgroup.subtree_control"), "");
+	assert_eq!(read("t9/g/sub/cgroup.subtree_control"), "");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn create_above_root_is_outside_root() {
+	let name = escape_name();
+	let o = cg2util(&["create", &name]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		"control group /../cg2-escape is outside the root group; check its name and, if the name is relative, the current group in /proc/self/cgroup",
+	);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn exec_above_root_is_outside_root_and_does_not_run() {
+	let name = escape_name();
+	let marker = marker("t10");
+	let o = exec(&[name.as_str(), "touch", marker.to_str().unwrap()]);
+	assert_failure(
+		&o,
+		"cg2exec",
+		125,
+		"control group /../cg2-escape is outside the root group; check its name and, if the name is relative, the current group in /proc/self/cgroup",
+	);
+	assert_eq!(out(&o), "");
+	assert!(!marker.exists());
 }

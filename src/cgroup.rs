@@ -20,6 +20,7 @@ use std::fs::File;
 use std::io;
 use std::io::Read;
 use std::io::Write;
+use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process;
@@ -61,8 +62,10 @@ impl CGroup {
 	}
 
 	/// Creates a [`CGroup`] from a path relative to the cgroup file system.
+	///
+	/// `.` and `..` are resolved, so "/a/b/../c" is "/a/c". A `..` above the root is kept, so "/../c" is accepted here, but the methods that use the file system refuse it.
 	pub fn from_cgroup_path(path: impl AsRef<Path>) -> Self {
-		Self(PathBuf::from(path.as_ref()))
+		Self(normalize(path.as_ref()))
 	}
 
 	/// Returns this [`CGroup`] as a path relative to the cgroup file system.
@@ -70,7 +73,9 @@ impl CGroup {
 		&self.0
 	}
 
-	/// Returns true if the cgroup was modified.
+	/// Appends a path, resolving `.` and `..`, and returns true if the cgroup was modified. An empty path, or one that leads to the same group, changes nothing.
+	///
+	/// A `..` above the root is accepted here, but the methods that use the file system refuse it.
 	///
 	/// # Examples
 	///
@@ -80,13 +85,17 @@ impl CGroup {
 	/// let mut cgroup = CGroup::from_cgroup_path("/a/b/c");
 	/// assert_eq!(cgroup.append("d"), true);
 	/// assert_eq!(cgroup.as_cgroup_path().to_str(), Some("/a/b/c/d"));
+	/// assert_eq!(cgroup.append("../e"), true);
+	/// assert_eq!(cgroup.as_cgroup_path().to_str(), Some("/a/b/c/e"));
+	/// assert_eq!(cgroup.append("."), false);
+	/// assert_eq!(cgroup.append(""), false);
 	/// assert_eq!(cgroup.append("/e"), true);
 	/// assert_eq!(cgroup.as_cgroup_path().to_str(), Some("/e"));
 	/// assert_eq!(cgroup.append("/e"), false);
 	/// assert_eq!(cgroup.as_cgroup_path().to_str(), Some("/e"));
 	/// ```
 	pub fn append(&mut self, path: impl AsRef<Path>) -> bool {
-		let new_path = self.0.join(path);
+		let new_path = normalize(&self.0.join(path));
 		if self.0 == new_path {
 			return false;
 		}
@@ -94,8 +103,9 @@ impl CGroup {
 		true
 	}
 
-	/// Returns the parent of this [`CGroup`] if there is one.
+	/// Returns the parent of this [`CGroup`] if there is one. A path that ends in `..` has no parent, because the parent of "/.." isn't "/".
 	pub fn parent(&self) -> Option<Self> {
+		self.0.file_name()?;
 		self.0.parent().map(Path::to_path_buf).map(Self)
 	}
 
@@ -106,13 +116,18 @@ impl CGroup {
 }
 
 impl<'a> CGroupBorrowed<'a> {
-	/// Returns the parent of this [`CGroupBorrowed`] if there is one.
+	/// Returns the parent of this [`CGroupBorrowed`] if there is one. A path that ends in `..` has no parent, because the parent of "/.." isn't "/".
 	pub fn parent(self) -> Option<Self> {
+		self.0.file_name()?;
 		self.0.parent().map(Self)
 	}
 
 	fn cgroupfs_path(self) -> Result<PathBuf, Error<'a>> {
-		Ok(Path::new("/sys/fs/cgroup").join(self.0.strip_prefix("/").map_err(|_| Error::NotAbsolute(self))?))
+		let relative = self.0.strip_prefix("/").map_err(|_| Error::NotAbsolute(self))?;
+		if relative.starts_with("..") {
+			return Err(Error::OutsideRoot(self));
+		}
+		Ok(Path::new("/sys/fs/cgroup").join(relative))
 	}
 
 	/// Returns what an error should name if `operation` fails on this group's directory: the parent, and this group's name. Without a parent or a usable name, that's this group and ".".
@@ -310,6 +325,21 @@ fn readonly(path: &Path) -> bool {
 	fs::metadata(path).is_ok_and(|m| m.permissions().readonly())
 }
 
+/// Resolves `.` and `..` by name. This is correct because the cgroup file system has no symbolic links. A `..` above the root is kept, as the kernel does in /proc/PID/cgroup.
+fn normalize(path: &Path) -> PathBuf {
+	let mut out = PathBuf::new();
+	for component in path.components() {
+		match component {
+			Component::CurDir => (),
+			Component::ParentDir if out.file_name().is_some() => {
+				out.pop();
+			}
+			other => out.push(other),
+		}
+	}
+	out
+}
+
 impl AsRef<Path> for CGroup {
 	fn as_ref(&self) -> &Path {
 		&self.0
@@ -331,6 +361,7 @@ impl fmt::Display for CGroupBorrowed<'_> {
 #[cfg(test)]
 mod tests {
 	use crate::CGroup;
+	use std::path::Path;
 
 	#[test]
 	fn relative_path_is_not_absolute() {
@@ -356,5 +387,59 @@ mod tests {
 	fn process_above_highest_pid_does_not_exist() {
 		let e = CGroup::from_proc_pid_cgroup(4194305).unwrap_err();
 		assert_eq!(e.to_string(), "process 4194305 does not exist");
+	}
+
+	#[test]
+	fn dot_and_empty_components_are_resolved() {
+		assert_eq!(
+			CGroup::from_cgroup_path("/a//b/./c/").as_cgroup_path(),
+			Path::new("/a/b/c")
+		);
+	}
+
+	#[test]
+	fn dot_dot_is_resolved_by_name() {
+		assert_eq!(
+			CGroup::from_cgroup_path("/a/main/../b").as_cgroup_path(),
+			Path::new("/a/b")
+		);
+	}
+
+	#[test]
+	fn dot_dot_above_root_is_kept() {
+		assert_eq!(
+			CGroup::from_cgroup_path("/a/../../x").as_cgroup_path(),
+			Path::new("/../x")
+		);
+		assert_eq!(
+			CGroup::from_cgroup_path("a/../../x").as_cgroup_path(),
+			Path::new("../x")
+		);
+	}
+
+	#[test]
+	fn append_reports_no_change_for_empty_dot_and_own_name() {
+		let mut cgroup = CGroup::from_cgroup_path("/a/b");
+		assert!(!cgroup.append(""));
+		assert!(!cgroup.append("."));
+		assert!(!cgroup.append("../b"));
+		assert_eq!(cgroup.as_cgroup_path(), Path::new("/a/b"));
+	}
+
+	#[test]
+	fn parent_of_dot_dot_is_not_root() {
+		let parent = CGroup::from_cgroup_path("/../x").parent().unwrap();
+		assert_eq!(parent.as_cgroup_path(), Path::new("/.."));
+		assert_eq!(CGroup::from_cgroup_path("/..").parent(), None);
+	}
+
+	#[test]
+	fn outside_root_is_explained() {
+		let cgroup = CGroup::from_cgroup_path("/../b");
+		let e = cgroup.as_borrowed().controllers().unwrap_err();
+		assert_eq!(
+			e.to_string(),
+			"control group /../b is outside the root group; check its name and, if the name is relative, the current group in /proc/self/cgroup"
+		);
 	}
 }
