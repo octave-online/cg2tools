@@ -80,6 +80,8 @@ pub enum Error<'a> {
 	UnexpectedFormat(u32),
 	/// control group {0} is not an absolute path
 	NotAbsolute(CGroupBorrowed<'a>),
+	/// control group {0} is outside the root group; check its name and, if the name is relative, the current group in /proc/self/cgroup
+	OutsideRoot(CGroupBorrowed<'a>),
 	/// control group {0} does not exist
 	GroupNotFound(CGroupBorrowed<'a>),
 	/// process {0} does not exist
