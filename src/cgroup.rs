@@ -392,8 +392,8 @@ mod tests {
 	#[test]
 	fn dot_and_empty_components_are_resolved() {
 		assert_eq!(
-			CGroup::from_cgroup_path("/a//b/./c/").as_cgroup_path(),
-			Path::new("/a/b/c")
+			CGroup::from_cgroup_path("/a//b/./c/").as_cgroup_path().to_str(),
+			Some("/a/b/c")
 		);
 	}
 
