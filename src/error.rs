@@ -76,8 +76,10 @@ pub enum Operation<'a> {
 pub enum Error<'a> {
 	/// unexpected error when reading /proc/{0}/cgroup: {1}
 	ReadProcCGroup(u32, IoError),
-	/// unexpected format in /proc/{0}/cgroup. Are you using cgroups v1?
-	UnexpectedFormat(u32),
+	/// /proc/{0}/cgroup has no cgroups v2 line (0::); check that cgroups v2 is mounted on this system
+	NoV2Group(u32),
+	/// cgroups v2 is not mounted at /sys/fs/cgroup; this system may use cgroups v1, or mount v2 somewhere else
+	NotMounted,
 	/// control group {0} is not an absolute path
 	NotAbsolute(CGroupBorrowed<'a>),
 	/// control group {0} is outside the root group; check its name and, if the name is relative, the current group in /proc/self/cgroup
@@ -146,8 +148,12 @@ mod tests {
 			"unexpected error when reading /proc/42/cgroup: Permission denied (os error 13)"
 		);
 		assert_eq!(
-			Error::UnexpectedFormat(42).to_string(),
-			"unexpected format in /proc/42/cgroup. Are you using cgroups v1?"
+			Error::NoV2Group(42).to_string(),
+			"/proc/42/cgroup has no cgroups v2 line (0::); check that cgroups v2 is mounted on this system"
+		);
+		assert_eq!(
+			Error::NotMounted.to_string(),
+			"cgroups v2 is not mounted at /sys/fs/cgroup; this system may use cgroups v1, or mount v2 somewhere else"
 		);
 	}
 }
