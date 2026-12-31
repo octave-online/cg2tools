@@ -55,8 +55,8 @@ impl CGroup {
 				return Err(Error::ReadProcCGroup(pid, e.into()));
 			}
 		};
-		let Some(s) = file_contents.trim().strip_prefix("0::") else {
-			return Err(Error::UnexpectedFormat(pid));
+		let Some(s) = parse_proc_cgroup(&file_contents) else {
+			return Err(Error::NoV2Group(pid));
 		};
 		Ok(Self(PathBuf::from(s)))
 	}
@@ -127,7 +127,13 @@ impl<'a> CGroupBorrowed<'a> {
 		if relative.starts_with("..") {
 			return Err(Error::OutsideRoot(self));
 		}
-		Ok(Path::new("/sys/fs/cgroup").join(relative))
+		let root = Path::new("/sys/fs/cgroup");
+		let mounted = looks_like_v2_mount(root)
+			.map_err(|e| CGroupBorrowed(Path::new("/")).io_error(Operation::Read("cgroup.controllers"), e))?;
+		if !mounted {
+			return Err(Error::NotMounted);
+		}
+		Ok(root.join(relative))
 	}
 
 	/// Returns what an error should name if `operation` fails on this group's directory: the parent, and this group's name. Without a parent or a usable name, that's this group and ".".
@@ -340,6 +346,16 @@ fn normalize(path: &Path) -> PathBuf {
 	out
 }
 
+/// Returns the path of the cgroups v2 line in the contents of /proc/PID/cgroup. Lines are split at "\n", not trimmed or split with `lines()`, because a group's name can end in whitespace but can't contain a newline.
+fn parse_proc_cgroup(contents: &str) -> Option<&str> {
+	contents.split('\n').find_map(|line| line.strip_prefix("0::"))
+}
+
+/// Returns false if `dir` isn't on cgroups v2, where every directory has cgroup.controllers. True is only a hint, because the file system type isn't checked.
+fn looks_like_v2_mount(dir: &Path) -> io::Result<bool> {
+	dir.join("cgroup.controllers").try_exists()
+}
+
 impl AsRef<Path> for CGroup {
 	fn as_ref(&self) -> &Path {
 		&self.0
@@ -360,7 +376,10 @@ impl fmt::Display for CGroupBorrowed<'_> {
 
 #[cfg(test)]
 mod tests {
+	use super::looks_like_v2_mount;
+	use super::parse_proc_cgroup;
 	use crate::CGroup;
+	use std::fs;
 	use std::path::Path;
 
 	#[test]
@@ -441,5 +460,43 @@ mod tests {
 			e.to_string(),
 			"control group /../b is outside the root group; check its name and, if the name is relative, the current group in /proc/self/cgroup"
 		);
+	}
+
+	#[test]
+	fn parse_proc_cgroup_finds_v2_line() {
+		assert_eq!(parse_proc_cgroup("0::/a/b\n"), Some("/a/b"));
+	}
+
+	#[test]
+	fn parse_proc_cgroup_skips_v1_lines() {
+		assert_eq!(parse_proc_cgroup("1:cpu:/x\n0::/a/b\n12:memory:/y\n"), Some("/a/b"));
+	}
+
+	#[test]
+	fn parse_proc_cgroup_keeps_trailing_space_in_name() {
+		assert_eq!(parse_proc_cgroup("0::/a/b \n"), Some("/a/b "));
+	}
+
+	#[test]
+	fn parse_proc_cgroup_ignores_zero_colons_inside_v1_path() {
+		assert_eq!(parse_proc_cgroup("1:cpu:/0::/x\n0::/a\n"), Some("/a"));
+	}
+
+	#[test]
+	fn parse_proc_cgroup_without_v2_line_is_none() {
+		assert_eq!(parse_proc_cgroup("1:cpu:/a\n2:memory:/b\n"), None);
+	}
+
+	#[test]
+	fn looks_like_v2_mount_checks_for_controllers_file() {
+		let dir = std::env::temp_dir().join(format!("cg2tools-test-{}", std::process::id()));
+		// Unlike create_dir_all, this fails if anything is already at the path, even a symlink, so the test never writes through a path that someone else prepared.
+		fs::create_dir(&dir).unwrap();
+		let before = looks_like_v2_mount(&dir);
+		fs::write(dir.join("cgroup.controllers"), "").unwrap();
+		let after = looks_like_v2_mount(&dir);
+		fs::remove_dir_all(&dir).unwrap();
+		assert!(!before.unwrap());
+		assert!(after.unwrap());
 	}
 }

@@ -713,3 +713,13 @@ fn empty_group_name_is_rejected() {
 		"error: invalid value '' for '<CGROUP>': the name is empty\n\nFor more information, try '--help'.\n"
 	);
 }
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn group_name_with_trailing_space_is_kept() {
+	util(&["create", "../t11 "]);
+	let o = exec(&["../t11 ", env!("CARGO_BIN_EXE_cg2util"), "create", "child"]);
+	assert!(o.status.success(), "{}", err(&o));
+	assert!(root().join("t11 ").join("child").is_dir());
+	assert!(!root().join("t11").exists());
+}
