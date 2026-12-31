@@ -197,6 +197,7 @@ impl<'a> CGroupBorrowed<'a> {
 		match write!(&mut f, "{}", pid) {
 			Ok(()) => Ok(()),
 			Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(Error::MovePermissionDenied(self, pid)),
+			Err(e) if e.kind() == io::ErrorKind::NotFound => Err(Error::OutsideNamespace(self, pid)),
 			Err(e) if e.kind() == io::ErrorKind::ResourceBusy => Err(Error::GroupHasControllers(self)),
 			Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Err(Error::ProcessNotFound(pid)),
 			Err(e) => Err(self.io_error(Operation::Write("cgroup.procs"), e)),
