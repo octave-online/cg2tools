@@ -104,6 +104,8 @@ pub enum Error<'a> {
 	RestrictionPermissionDenied(CGroupBorrowed<'a>, &'a str),
 	/// permission denied when moving process {1} into control group {0}; this needs write access to cgroup.procs in the closest common ancestor of its old and new groups
 	MovePermissionDenied(CGroupBorrowed<'a>, u32),
+	/// process {1} can't be moved into control group {0}, because its old or new group is outside this cgroup namespace; move it from a namespace that contains both, such as the host's
+	OutsideNamespace(CGroupBorrowed<'a>, u32),
 	/// control group {0} contains processes, so it can't enable controller {1} for its child groups; move them to a child group first, for example with `cg2util classify --auto {0}/main <PID>`
 	GroupHasProcesses(CGroupBorrowed<'a>, &'a str),
 	/// control group {0} can't hold processes because it enables controllers for its child groups; use a child group instead
@@ -123,12 +125,21 @@ mod tests {
 	use super::Error;
 	use super::IoError;
 	use super::Operation;
+	use crate::CGroup;
 	use std::io;
 
 	#[test]
 	fn io_error_display_matches_os_error() {
 		let e = IoError::from(io::Error::from_raw_os_error(13));
 		assert_eq!(e.to_string(), io::Error::from_raw_os_error(13).to_string());
+	}
+
+	#[test]
+	fn outside_namespace_text() {
+		assert_eq!(
+			Error::OutsideNamespace(CGroup::from_cgroup_path("/a/b").as_borrowed(), 42).to_string(),
+			"process 42 can't be moved into control group /a/b, because its old or new group is outside this cgroup namespace; move it from a namespace that contains both, such as the host's"
+		);
 	}
 
 	#[test]
