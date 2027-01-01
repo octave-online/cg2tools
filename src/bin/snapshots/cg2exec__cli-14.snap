@@ -4,6 +4,7 @@ expression: "cli(\"cg2exec grp echo a --\")"
 ---
 Ok(
     Cli {
+        mount_point: None,
         cgroup: "grp",
         cmd: "echo",
         args: [

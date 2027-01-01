@@ -1,0 +1,7 @@
+---
+source: src/bin/cg2exec.rs
+expression: "cli(\"cg2exec --cgroupfs-mount-point /x --cgroupfs-mount-point /y grp cmd\")"
+---
+Err(
+    "cg2exec: --cgroupfs-mount-point is given more than once\nUsage: cg2exec [OPTIONS] <CGROUP> <CMD> [ARGS]...\nTry 'cg2exec --help' for more information.\n",
+)

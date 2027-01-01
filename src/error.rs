@@ -79,7 +79,7 @@ pub enum Error<'a> {
 	ReadProcCGroup(u32, IoError),
 	/// /proc/{0}/cgroup has no cgroups v2 line (0::); check that cgroups v2 is mounted on this system
 	NoV2Group(u32),
-	/// cgroups v2 is not mounted at {0}; this system may use cgroups v1, or mount v2 somewhere else
+	/// cgroups v2 is not mounted at {0}; this system may use cgroups v1, or mount v2 somewhere else (see --cgroupfs-mount-point)
 	NotMounted(&'a Path),
 	/// control group {0} is not an absolute path
 	NotAbsolute(CGroupBorrowed<'a>),
@@ -166,7 +166,7 @@ mod tests {
 		);
 		assert_eq!(
 			Error::NotMounted(Path::new("/sys/fs/cgroup")).to_string(),
-			"cgroups v2 is not mounted at /sys/fs/cgroup; this system may use cgroups v1, or mount v2 somewhere else"
+			"cgroups v2 is not mounted at /sys/fs/cgroup; this system may use cgroups v1, or mount v2 somewhere else (see --cgroupfs-mount-point)"
 		);
 	}
 }

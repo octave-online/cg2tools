@@ -3,5 +3,5 @@ source: src/bin/cg2exec.rs
 expression: "cli(b\"cg2exec \\xff cmd\")"
 ---
 Err(
-    "cg2exec: <CGROUP> is not valid UTF-8\nUsage: cg2exec <CGROUP> <CMD> [ARGS]...\nTry 'cg2exec --help' for more information.\n",
+    "cg2exec: <CGROUP> is not valid UTF-8\nUsage: cg2exec [OPTIONS] <CGROUP> <CMD> [ARGS]...\nTry 'cg2exec --help' for more information.\n",
 )

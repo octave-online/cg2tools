@@ -3,5 +3,5 @@ source: src/bin/cg2exec.rs
 expression: "cli(\"cg2exec grp -x\")"
 ---
 Err(
-    "cg2exec: unexpected argument \"-x\"\nUsage: cg2exec <CGROUP> <CMD> [ARGS]...\nTry 'cg2exec --help' for more information.\n",
+    "cg2exec: unexpected argument \"-x\"\nUsage: cg2exec [OPTIONS] <CGROUP> <CMD> [ARGS]...\nTry 'cg2exec --help' for more information.\n",
 )

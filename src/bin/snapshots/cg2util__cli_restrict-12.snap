@@ -4,6 +4,7 @@ expression: "cli(\"cg2util restrict grp --auto cpu.max=90000\")"
 ---
 Ok(
     Cli {
+        cgroupfs_mount_point: None,
         command: Restrict(
             RestrictCommand {
                 cgroup: "grp",

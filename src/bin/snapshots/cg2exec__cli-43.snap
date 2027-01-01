@@ -1,0 +1,7 @@
+---
+source: src/bin/cg2exec.rs
+expression: "cli(\"cg2exec grp --cgroupfs-mount-point /x cmd\")"
+---
+Err(
+    "cg2exec: unexpected argument \"--cgroupfs-mount-point\"\nUsage: cg2exec [OPTIONS] <CGROUP> <CMD> [ARGS]...\nTry 'cg2exec --help' for more information.\n",
+)

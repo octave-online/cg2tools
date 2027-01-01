@@ -1,0 +1,7 @@
+---
+source: src/bin/cg2util.rs
+expression: "cli(\"cg2util --cgroupfs-mount-point '' create grp\")"
+---
+Err(
+    "error: a value is required for '--cgroupfs-mount-point <DIR>' but none was supplied\n\nFor more information, try '--help'.\n",
+)

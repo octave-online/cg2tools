@@ -3,5 +3,5 @@ source: src/bin/cg2exec.rs
 expression: "cli(\"cg2exec --help grp cmd\")"
 ---
 Err(
-    "Runs a program with a specific control group\n\nUsage: cg2exec <CGROUP> <CMD> [ARGS]...\n\nArguments:\n  <CGROUP>   Name of the control group. May be relative (appended to the control group of the current process) or absolute (starting with \"/\")\n  <CMD>      The subcommand to run\n  [ARGS]...  Arguments to the subcommand\n\nOptions:\n      --help     Print help\n      --version  Print version\n",
+    "Runs a program with a specific control group\n\nUsage: cg2exec [OPTIONS] <CGROUP> <CMD> [ARGS]...\n\nArguments:\n  <CGROUP>   Name of the control group. May be relative (appended to the control group of the current process) or absolute (starting with \"/\")\n  <CMD>      The subcommand to run\n  [ARGS]...  Arguments to the subcommand\n\nOptions:\n      --cgroupfs-mount-point <DIR>  Where cgroups v2 is mounted [default: /sys/fs/cgroup]\n      --help                        Print help\n      --version                     Print version\n",
 )

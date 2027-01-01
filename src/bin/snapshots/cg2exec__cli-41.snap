@@ -1,0 +1,14 @@
+---
+source: src/bin/cg2exec.rs
+expression: "cli(b\"cg2exec --cgroupfs-mount-point \\xff grp cmd\")"
+---
+Ok(
+    Cli {
+        mount_point: Some(
+            "\xFF",
+        ),
+        cgroup: "grp",
+        cmd: "cmd",
+        args: [],
+    },
+)

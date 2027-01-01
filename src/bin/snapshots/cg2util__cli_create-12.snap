@@ -1,0 +1,7 @@
+---
+source: src/bin/cg2util.rs
+expression: "cli(\"cg2util create grp --cgroupfs-mount-point /x\")"
+---
+Err(
+    "error: unexpected argument '--cgroupfs-mount-point' found\n\n  tip: to pass '--cgroupfs-mount-point' as a value, use '-- --cgroupfs-mount-point'\n\nUsage: cg2util create <CGROUP>\n\nFor more information, try '--help'.\n",
+)

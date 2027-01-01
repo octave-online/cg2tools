@@ -4,6 +4,7 @@ expression: "cli(\"cg2util classify grp --auto 123\")"
 ---
 Ok(
     Cli {
+        cgroupfs_mount_point: None,
         command: Classify(
             ClassifyCommand {
                 cgroup: "grp",

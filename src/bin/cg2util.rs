@@ -22,10 +22,15 @@ use clap::Subcommand;
 use std::fmt::Display;
 use std::io;
 use std::io::Write;
+use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(version, about = "Manipulates settings for unified control groups (cgroups v2)")]
 struct Cli {
+	/// Where cgroups v2 is mounted [default: /sys/fs/cgroup]
+	#[arg(long, value_name = "DIR")]
+	cgroupfs_mount_point: Option<PathBuf>,
+
 	#[command(subcommand)]
 	command: Command,
 }
@@ -157,7 +162,9 @@ fn main() {
 		}
 	};
 	internal::os_check().unwrap_or_else(fatal);
-	let cgroupfs = CGroupFs::default();
+	let cgroupfs = args
+		.cgroupfs_mount_point
+		.map_or_else(CGroupFs::default, CGroupFs::from_mount_point);
 	let mut cgroup = cgroupfs.cgroup_for_current_process().unwrap_or_else(fatal);
 	match args.command {
 		Command::Create(cmd_args) => {
@@ -293,6 +300,13 @@ fn test_cli_create() {
 	insta::assert_debug_snapshot!(cli("cg2util create --auto grp"));
 	insta::assert_debug_snapshot!(cli("cg2util create grp --auto"));
 	insta::assert_debug_snapshot!(cli("cg2util create \"\""));
+	insta::assert_debug_snapshot!(cli("cg2util --cgroupfs-mount-point /x create grp"));
+	insta::assert_debug_snapshot!(cli("cg2util --cgroupfs-mount-point=/x create grp"));
+	insta::assert_debug_snapshot!(cli("cg2util create grp --cgroupfs-mount-point /x"));
+	insta::assert_debug_snapshot!(cli("cg2util --cgroupfs-mount-point '' create grp"));
+	insta::assert_debug_snapshot!(cli(
+		"cg2util --cgroupfs-mount-point /x --cgroupfs-mount-point /y create grp"
+	));
 }
 
 #[test]
