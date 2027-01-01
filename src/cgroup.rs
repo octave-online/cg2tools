@@ -354,7 +354,7 @@ impl<'a> CGroupBorrowed<'a> {
 	///
 	/// Returns the groups where the controller was newly enabled for their children, topmost first.
 	pub fn enable_controller_for_restriction(self, key: &'a str) -> Result<Vec<CGroupBorrowed<'a>>, Error<'a>> {
-		let controller = key.split_once('.').ok_or(Error::InvalidRestriction(key))?.0;
+		let controller = controller_of(key)?;
 		self.enable_controller(controller)
 	}
 
@@ -364,6 +364,7 @@ impl<'a> CGroupBorrowed<'a> {
 	///
 	/// See <https://docs.kernel.org/admin-guide/cgroup-v2.html>
 	pub fn set_restriction(self, key: &'a str, value: &'a str) -> Result<(), Error<'a>> {
+		controller_of(key)?;
 		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
 			return Err(Error::GroupNotFound(self));
 		};
@@ -398,6 +399,15 @@ impl<'a> CGroupBorrowed<'a> {
 			Err(e) => Err(Error::Io(self, Operation::Write(key), e.into())),
 		}
 	}
+}
+
+/// Returns the controller of a restriction key such as "memory.max". The key must not contain "/", and both parts around the first "." must be non-empty, so that the file stays in the group.
+fn controller_of(key: &str) -> Result<&str, Error<'_>> {
+	let (controller, restriction) = key.split_once('.').ok_or(Error::InvalidRestriction(key))?;
+	if key.contains('/') || controller.is_empty() || restriction.is_empty() {
+		return Err(Error::InvalidRestriction(key));
+	}
+	Ok(controller)
 }
 
 /// Returns true if the file has no write permission bits, so that no one can write it. Only called after a failed write.
@@ -600,6 +610,45 @@ mod tests {
 		fs::remove_dir_all(&dir).unwrap();
 		result.unwrap();
 		assert_eq!(contents, "\n");
+	}
+
+	#[test]
+	fn keys_that_leave_the_group_are_refused() {
+		let dir = restriction_stand_in("key-names");
+		fs::write(dir.join("a/memory.max"), "64M").unwrap();
+		let outside = dir.join("outside.max");
+		fs::write(&outside, "64M").unwrap();
+		let absolute = outside.display().to_string();
+		let keys = ["../other/memory.max", absolute.as_str(), ".", "..", "memory.", ".max"];
+		let cgroupfs = CGroupFs::from_mount_point(&dir);
+		let group = cgroupfs.cgroup_for_path("/a");
+		let enabled: Vec<String> = keys
+			.iter()
+			.map(|key| {
+				group
+					.as_borrowed()
+					.enable_controller_for_restriction(key)
+					.unwrap_err()
+					.to_string()
+			})
+			.collect();
+		let set: Vec<String> = keys
+			.iter()
+			.map(|key| group.as_borrowed().set_restriction(key, "1").unwrap_err().to_string())
+			.collect();
+		let contents = fs::read_to_string(dir.join("a/memory.max")).unwrap();
+		let outside_contents = fs::read_to_string(&outside).unwrap();
+		let other_exists = dir.join("other").exists();
+		fs::remove_dir_all(&dir).unwrap();
+		let expected: Vec<String> = keys
+			.iter()
+			.map(|key| format!("restriction {key} is not of the form CONTROLLER.RESTRICTION"))
+			.collect();
+		assert_eq!(enabled, expected);
+		assert_eq!(set, expected);
+		assert_eq!(contents, "64M");
+		assert_eq!(outside_contents, "64M");
+		assert!(!other_exists);
 	}
 
 	#[test]

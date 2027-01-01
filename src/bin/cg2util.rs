@@ -124,7 +124,10 @@ fn parse_name(input: &str) -> Result<String, &'static str> {
 
 fn parse_key_value(input: &str) -> Result<(String, String), &'static str> {
 	let (key, value) = input.split_once('=').ok_or("expected key=value")?;
-	if !key.chars().all(|c| matches!(c, '_' | '.' | 'a'..='z')) {
+	if !key
+		.chars()
+		.all(|c| matches!(c, '_' | '.' | '0'..='9' | 'a'..='z' | 'A'..='Z'))
+	{
 		return Err("key contains invalid characters");
 	}
 	if !key.contains('.') {
@@ -381,4 +384,6 @@ fn test_cli_restrict() {
 	insta::assert_debug_snapshot!(cli("cg2util restrict grp --auto cpu.max=90000"));
 	insta::assert_debug_snapshot!(cli("cg2util restrict grp cpu.max=90000 --auto"));
 	insta::assert_debug_snapshot!(cli("cg2util restrict \"\" cpu.max=90000"));
+	insta::assert_debug_snapshot!(cli("cg2util restrict grp hugetlb.2MB.max=0"));
+	insta::assert_debug_snapshot!(cli("cg2util restrict grp ../h/memory.max=1"));
 }
