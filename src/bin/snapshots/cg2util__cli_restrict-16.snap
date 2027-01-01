@@ -1,0 +1,7 @@
+---
+source: src/bin/cg2util.rs
+expression: "cli(\"cg2util restrict grp ../h/memory.max=1\")"
+---
+Err(
+    "error: invalid value '../h/memory.max=1' for '<RESTRICTIONS>...': key contains invalid characters\n\nFor more information, try '--help'.\n",
+)

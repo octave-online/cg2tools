@@ -1,0 +1,21 @@
+---
+source: src/bin/cg2util.rs
+expression: "cli(\"cg2util restrict grp hugetlb.2MB.max=0\")"
+---
+Ok(
+    Cli {
+        cgroupfs_mount_point: None,
+        command: Restrict(
+            RestrictCommand {
+                cgroup: "grp",
+                restrictions: [
+                    (
+                        "hugetlb.2MB.max",
+                        "0",
+                    ),
+                ],
+                auto: false,
+            },
+        ),
+    },
+)

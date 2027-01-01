@@ -477,6 +477,35 @@ fn empty_restriction_value_is_refused_by_the_kernel() {
 
 #[test]
 #[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restriction_with_capital_letters_is_unavailable() {
+	util(&["create", "../g22"]);
+	let o = cg2util(&["restrict", "../g22", "hugetlb.2MB.max=0"]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		&format!(
+			"restriction hugetlb.2MB.max doesn't exist in control group {}; check its name, and that its controller is enabled there",
+			group_path("g22")
+		),
+	);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restriction_named_with_only_dots_is_refused() {
+	util(&["create", "../g30"]);
+	let o = cg2util(&["restrict", "../g30", "..=1"]);
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		"restriction .. is not of the form CONTROLLER.RESTRICTION",
+	);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
 fn move_outside_delegation_is_permission_denied() {
 	if owner("self") == 0 || owner("1") == owner("self") {
 		return;
