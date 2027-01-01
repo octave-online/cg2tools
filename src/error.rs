@@ -16,6 +16,7 @@ use crate::CGroupBorrowed;
 use displaydoc::Display;
 use std::fmt;
 use std::io;
+use std::path::Path;
 
 /// An I/O error from a control group file. Unlike [`io::Error`], it is [`Copy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,8 +79,8 @@ pub enum Error<'a> {
 	ReadProcCGroup(u32, IoError),
 	/// /proc/{0}/cgroup has no cgroups v2 line (0::); check that cgroups v2 is mounted on this system
 	NoV2Group(u32),
-	/// cgroups v2 is not mounted at /sys/fs/cgroup; this system may use cgroups v1, or mount v2 somewhere else
-	NotMounted,
+	/// cgroups v2 is not mounted at {0}; this system may use cgroups v1, or mount v2 somewhere else
+	NotMounted(&'a Path),
 	/// control group {0} is not an absolute path
 	NotAbsolute(CGroupBorrowed<'a>),
 	/// control group {0} is outside the root group; check its name and, if the name is relative, the current group in /proc/self/cgroup
@@ -125,8 +126,9 @@ mod tests {
 	use super::Error;
 	use super::IoError;
 	use super::Operation;
-	use crate::CGroup;
+	use crate::CGroupFs;
 	use std::io;
+	use std::path::Path;
 
 	#[test]
 	fn io_error_display_matches_os_error() {
@@ -137,7 +139,7 @@ mod tests {
 	#[test]
 	fn outside_namespace_text() {
 		assert_eq!(
-			Error::OutsideNamespace(CGroup::from_cgroup_path("/a/b").as_borrowed(), 42).to_string(),
+			Error::OutsideNamespace(CGroupFs::default().cgroup_for_path("/a/b").as_borrowed(), 42).to_string(),
 			"process 42 can't be moved into control group /a/b, because its old or new group is outside this cgroup namespace; move it from a namespace that contains both, such as the host's"
 		);
 	}
@@ -163,7 +165,7 @@ mod tests {
 			"/proc/42/cgroup has no cgroups v2 line (0::); check that cgroups v2 is mounted on this system"
 		);
 		assert_eq!(
-			Error::NotMounted.to_string(),
+			Error::NotMounted(Path::new("/sys/fs/cgroup")).to_string(),
 			"cgroups v2 is not mounted at /sys/fs/cgroup; this system may use cgroups v1, or mount v2 somewhere else"
 		);
 	}

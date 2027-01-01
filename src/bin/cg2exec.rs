@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use cg2tools::internal;
-use cg2tools::CGroup;
+use cg2tools::CGroupFs;
 use clap_lex::RawArgs;
 use std::ffi::OsStr;
 use std::fmt::Display;
@@ -104,7 +104,8 @@ fn main() {
 		}
 	};
 	internal::os_check().unwrap_or_else(fatal);
-	let mut cgroup = CGroup::current().unwrap_or_else(fatal);
+	let cgroupfs = CGroupFs::default();
+	let mut cgroup = cgroupfs.cgroup_for_current_process().unwrap_or_else(fatal);
 	if cgroup.append(args.cgroup) {
 		cgroup.as_borrowed().classify_current().unwrap_or_else(fatal);
 	}
