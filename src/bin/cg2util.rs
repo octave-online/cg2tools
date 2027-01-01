@@ -15,6 +15,7 @@
 use cg2tools::internal;
 use cg2tools::CGroup;
 use cg2tools::CGroupBorrowed;
+use cg2tools::CGroupFs;
 use clap::Args;
 use clap::Parser;
 use clap::Subcommand;
@@ -156,7 +157,8 @@ fn main() {
 		}
 	};
 	internal::os_check().unwrap_or_else(fatal);
-	let mut cgroup = CGroup::current().unwrap_or_else(fatal);
+	let cgroupfs = CGroupFs::default();
+	let mut cgroup = cgroupfs.cgroup_for_current_process().unwrap_or_else(fatal);
 	match args.command {
 		Command::Create(cmd_args) => {
 			cgroup.append(&cmd_args.cgroup);

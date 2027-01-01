@@ -25,22 +25,42 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process;
 
-/// A control group that may or may not exist on disk.
+/// Where cgroups v2 is mounted. Making one checks nothing: the methods of a [`CGroup`] do the check.
+#[derive(Debug, Clone, Default)]
+pub struct CGroupFs {
+	/// If None, the default mount point, /sys/fs/cgroup.
+	mount_point: Option<PathBuf>,
+}
+
+/// A control group that may or may not exist on disk, and the [`CGroupFs`] it is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CGroup(PathBuf);
+pub struct CGroup<'a> {
+	mount_point: &'a Path,
+	path: PathBuf,
+}
 
 /// A borrowed [`CGroup`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CGroupBorrowed<'a>(&'a Path);
+pub struct CGroupBorrowed<'a> {
+	path: &'a Path,
+	mount_point: &'a Path,
+}
 
-impl CGroup {
+impl CGroupFs {
+	/// Creates a [`CGroupFs`] for cgroups v2 mounted at `dir`. It must be the top of the mount, because the paths of groups start there.
+	pub fn from_mount_point(dir: impl Into<PathBuf>) -> Self {
+		Self {
+			mount_point: Some(dir.into()),
+		}
+	}
+
 	/// Reads the control group of the current process and returns it.
-	pub fn current() -> Result<Self, Error<'static>> {
-		Self::from_proc_pid_cgroup(process::id())
+	pub fn cgroup_for_current_process(&self) -> Result<CGroup<'_>, Error<'static>> {
+		self.cgroup_for_process_id(process::id())
 	}
 
 	/// Reads the control group of the given process ID and returns it.
-	pub fn from_proc_pid_cgroup(pid: u32) -> Result<Self, Error<'static>> {
+	pub fn cgroup_for_process_id(&self, pid: u32) -> Result<CGroup<'_>, Error<'static>> {
 		let mut path = PathBuf::from("/proc");
 		path.push(pid.to_string());
 		path.push("cgroup");
@@ -58,19 +78,31 @@ impl CGroup {
 		let Some(s) = parse_proc_cgroup(&file_contents) else {
 			return Err(Error::NoV2Group(pid));
 		};
-		Ok(Self(PathBuf::from(s)))
+		Ok(CGroup {
+			mount_point: self.mount_point_path(),
+			path: PathBuf::from(s),
+		})
 	}
 
 	/// Creates a [`CGroup`] from a path relative to the cgroup file system.
 	///
 	/// `.` and `..` are resolved, so "/a/b/../c" is "/a/c". A `..` above the root is kept, so "/../c" is accepted here, but the methods that use the file system refuse it.
-	pub fn from_cgroup_path(path: impl AsRef<Path>) -> Self {
-		Self(normalize(path.as_ref()))
+	pub fn cgroup_for_path(&self, path: impl AsRef<Path>) -> CGroup<'_> {
+		CGroup {
+			mount_point: self.mount_point_path(),
+			path: normalize(path.as_ref()),
+		}
 	}
 
+	fn mount_point_path(&self) -> &Path {
+		self.mount_point.as_deref().unwrap_or(Path::new("/sys/fs/cgroup"))
+	}
+}
+
+impl<'a> CGroup<'a> {
 	/// Returns this [`CGroup`] as a path relative to the cgroup file system.
 	pub fn as_cgroup_path(&self) -> &Path {
-		&self.0
+		&self.path
 	}
 
 	/// Appends a path, resolving `.` and `..`, and returns true if the cgroup was modified. An empty path, or one that leads to the same group, changes nothing.
@@ -80,9 +112,10 @@ impl CGroup {
 	/// # Examples
 	///
 	/// ```
-	/// use cg2tools::CGroup;
+	/// use cg2tools::CGroupFs;
 	///
-	/// let mut cgroup = CGroup::from_cgroup_path("/a/b/c");
+	/// let cgroup_fs = CGroupFs::default();
+	/// let mut cgroup = cgroup_fs.cgroup_for_path("/a/b/c");
 	/// assert_eq!(cgroup.append("d"), true);
 	/// assert_eq!(cgroup.as_cgroup_path().to_str(), Some("/a/b/c/d"));
 	/// assert_eq!(cgroup.append("../e"), true);
@@ -95,50 +128,86 @@ impl CGroup {
 	/// assert_eq!(cgroup.as_cgroup_path().to_str(), Some("/e"));
 	/// ```
 	pub fn append(&mut self, path: impl AsRef<Path>) -> bool {
-		let new_path = normalize(&self.0.join(path));
-		if self.0 == new_path {
+		let new_path = normalize(&self.path.join(path));
+		if self.path == new_path {
 			return false;
 		}
-		self.0 = new_path;
+		self.path = new_path;
 		true
 	}
 
 	/// Returns the parent of this [`CGroup`] if there is one. A path that ends in `..` has no parent, because the parent of "/.." isn't "/".
 	pub fn parent(&self) -> Option<Self> {
-		self.0.file_name()?;
-		self.0.parent().map(Path::to_path_buf).map(Self)
+		self.path.file_name()?;
+		let path = self.path.parent()?.to_path_buf();
+		Some(Self {
+			mount_point: self.mount_point,
+			path,
+		})
 	}
 
 	/// Returns this [`CGroup`] as a [`CGroupBorrowed`], which has the methods that access the cgroup file system.
 	pub fn as_borrowed(&self) -> CGroupBorrowed<'_> {
-		CGroupBorrowed(&self.0)
+		CGroupBorrowed {
+			path: &self.path,
+			mount_point: self.mount_point,
+		}
+	}
+}
+
+#[cfg(feature = "implicit_cgroupfs")]
+static IMPLICIT_CGROUPFS: CGroupFs = CGroupFs { mount_point: None };
+
+#[cfg(feature = "implicit_cgroupfs")]
+impl CGroup<'static> {
+	/// Like [`CGroupFs::cgroup_for_current_process`], for cgroups v2 mounted at /sys/fs/cgroup. Needs the default feature `implicit_cgroupfs`.
+	pub fn current() -> Result<Self, Error<'static>> {
+		IMPLICIT_CGROUPFS.cgroup_for_current_process()
+	}
+
+	/// Like [`CGroupFs::cgroup_for_process_id`], for cgroups v2 mounted at /sys/fs/cgroup. Needs the default feature `implicit_cgroupfs`.
+	pub fn from_proc_pid_cgroup(pid: u32) -> Result<Self, Error<'static>> {
+		IMPLICIT_CGROUPFS.cgroup_for_process_id(pid)
+	}
+
+	/// Like [`CGroupFs::cgroup_for_path`], for cgroups v2 mounted at /sys/fs/cgroup. Needs the default feature `implicit_cgroupfs`.
+	pub fn from_cgroup_path(path: impl AsRef<Path>) -> Self {
+		IMPLICIT_CGROUPFS.cgroup_for_path(path)
 	}
 }
 
 impl<'a> CGroupBorrowed<'a> {
 	/// Returns the parent of this [`CGroupBorrowed`] if there is one. A path that ends in `..` has no parent, because the parent of "/.." isn't "/".
 	pub fn parent(self) -> Option<Self> {
-		self.0.file_name()?;
-		self.0.parent().map(Self)
+		self.path.file_name()?;
+		self.path.parent().map(|path| Self {
+			path,
+			mount_point: self.mount_point,
+		})
 	}
 
 	fn cgroupfs_path(self) -> Result<PathBuf, Error<'a>> {
-		let relative = self.0.strip_prefix("/").map_err(|_| Error::NotAbsolute(self))?;
+		let relative = self.path.strip_prefix("/").map_err(|_| Error::NotAbsolute(self))?;
 		if relative.starts_with("..") {
 			return Err(Error::OutsideRoot(self));
 		}
-		let root = Path::new("/sys/fs/cgroup");
-		let mounted = looks_like_v2_mount(root)
-			.map_err(|e| CGroupBorrowed(Path::new("/")).io_error(Operation::Read("cgroup.controllers"), e))?;
+		let root = self.mount_point;
+		let mounted = looks_like_v2_mount(root).map_err(|e| {
+			CGroupBorrowed {
+				path: Path::new("/"),
+				mount_point: root,
+			}
+			.io_error(Operation::Read("cgroup.controllers"), e)
+		})?;
 		if !mounted {
-			return Err(Error::NotMounted);
+			return Err(Error::NotMounted(root));
 		}
 		Ok(root.join(relative))
 	}
 
 	/// Returns what an error should name if `operation` fails on this group's directory: the parent, and this group's name. Without a parent or a usable name, that's this group and ".".
 	fn locate(self, operation: fn(&'a str) -> Operation<'a>) -> (Self, Operation<'a>) {
-		match (self.parent(), self.0.file_name().and_then(|name| name.to_str())) {
+		match (self.parent(), self.path.file_name().and_then(|name| name.to_str())) {
 			(Some(parent), Some(name)) => (parent, operation(name)),
 			_ => (self, operation(".")),
 		}
@@ -357,21 +426,21 @@ fn looks_like_v2_mount(dir: &Path) -> io::Result<bool> {
 	dir.join("cgroup.controllers").try_exists()
 }
 
-impl AsRef<Path> for CGroup {
+impl AsRef<Path> for CGroup<'_> {
 	fn as_ref(&self) -> &Path {
-		&self.0
+		&self.path
 	}
 }
 
-impl fmt::Display for CGroup {
+impl fmt::Display for CGroup<'_> {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
-		self.0.display().fmt(f)
+		self.path.display().fmt(f)
 	}
 }
 
 impl fmt::Display for CGroupBorrowed<'_> {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
-		self.0.display().fmt(f)
+		self.path.display().fmt(f)
 	}
 }
 
@@ -379,20 +448,26 @@ impl fmt::Display for CGroupBorrowed<'_> {
 mod tests {
 	use super::looks_like_v2_mount;
 	use super::parse_proc_cgroup;
-	use crate::CGroup;
+	#[cfg(feature = "implicit_cgroupfs")]
+	use super::CGroup;
+	use crate::CGroupFs;
 	use std::fs;
 	use std::path::Path;
+	#[cfg(feature = "implicit_cgroupfs")]
+	use std::process;
+
+	static CGROUPFS: CGroupFs = CGroupFs { mount_point: None };
 
 	#[test]
 	fn relative_path_is_not_absolute() {
-		let cgroup = CGroup::from_cgroup_path("relative");
+		let cgroup = CGROUPFS.cgroup_for_path("relative");
 		let e = cgroup.as_borrowed().controllers().unwrap_err();
 		assert_eq!(e.to_string(), "control group relative is not an absolute path");
 	}
 
 	#[test]
 	fn restriction_without_restriction_name_is_invalid() {
-		let cgroup = CGroup::from_cgroup_path("/a");
+		let cgroup = CGROUPFS.cgroup_for_path("/a");
 		let e = cgroup
 			.as_borrowed()
 			.enable_controller_for_restriction("memory")
@@ -405,14 +480,14 @@ mod tests {
 
 	#[test]
 	fn process_above_highest_pid_does_not_exist() {
-		let e = CGroup::from_proc_pid_cgroup(4194305).unwrap_err();
+		let e = CGROUPFS.cgroup_for_process_id(4194305).unwrap_err();
 		assert_eq!(e.to_string(), "process 4194305 does not exist");
 	}
 
 	#[test]
 	fn dot_and_empty_components_are_resolved() {
 		assert_eq!(
-			CGroup::from_cgroup_path("/a//b/./c/").as_cgroup_path().to_str(),
+			CGROUPFS.cgroup_for_path("/a//b/./c/").as_cgroup_path().to_str(),
 			Some("/a/b/c")
 		);
 	}
@@ -420,7 +495,7 @@ mod tests {
 	#[test]
 	fn dot_dot_is_resolved_by_name() {
 		assert_eq!(
-			CGroup::from_cgroup_path("/a/main/../b").as_cgroup_path(),
+			CGROUPFS.cgroup_for_path("/a/main/../b").as_cgroup_path(),
 			Path::new("/a/b")
 		);
 	}
@@ -428,18 +503,18 @@ mod tests {
 	#[test]
 	fn dot_dot_above_root_is_kept() {
 		assert_eq!(
-			CGroup::from_cgroup_path("/a/../../x").as_cgroup_path(),
+			CGROUPFS.cgroup_for_path("/a/../../x").as_cgroup_path(),
 			Path::new("/../x")
 		);
 		assert_eq!(
-			CGroup::from_cgroup_path("a/../../x").as_cgroup_path(),
+			CGROUPFS.cgroup_for_path("a/../../x").as_cgroup_path(),
 			Path::new("../x")
 		);
 	}
 
 	#[test]
 	fn append_reports_no_change_for_empty_dot_and_own_name() {
-		let mut cgroup = CGroup::from_cgroup_path("/a/b");
+		let mut cgroup = CGROUPFS.cgroup_for_path("/a/b");
 		assert!(!cgroup.append(""));
 		assert!(!cgroup.append("."));
 		assert!(!cgroup.append("../b"));
@@ -448,14 +523,14 @@ mod tests {
 
 	#[test]
 	fn parent_of_dot_dot_is_not_root() {
-		let parent = CGroup::from_cgroup_path("/../x").parent().unwrap();
+		let parent = CGROUPFS.cgroup_for_path("/../x").parent().unwrap();
 		assert_eq!(parent.as_cgroup_path(), Path::new("/.."));
-		assert_eq!(CGroup::from_cgroup_path("/..").parent(), None);
+		assert_eq!(CGROUPFS.cgroup_for_path("/..").parent(), None);
 	}
 
 	#[test]
 	fn outside_root_is_explained() {
-		let cgroup = CGroup::from_cgroup_path("/../b");
+		let cgroup = CGROUPFS.cgroup_for_path("/../b");
 		let e = cgroup.as_borrowed().controllers().unwrap_err();
 		assert_eq!(
 			e.to_string(),
@@ -499,5 +574,47 @@ mod tests {
 		fs::remove_dir_all(&dir).unwrap();
 		assert!(!before.unwrap());
 		assert!(after.unwrap());
+	}
+
+	#[test]
+	fn mount_point_is_kept_and_reported_when_not_mounted() {
+		let text =
+			"cgroups v2 is not mounted at /cg2-no-such-dir; this system may use cgroups v1, or mount v2 somewhere else";
+		let cgroupfs = CGroupFs::from_mount_point("/cg2-no-such-dir");
+		let group = cgroupfs.cgroup_for_path("/a/b");
+		assert_eq!(group.as_borrowed().controllers().unwrap_err().to_string(), text);
+		let mut appended = group.clone();
+		appended.append("c");
+		assert_eq!(appended.as_borrowed().controllers().unwrap_err().to_string(), text);
+		let parent = group.parent().unwrap();
+		assert_eq!(parent.as_borrowed().controllers().unwrap_err().to_string(), text);
+		assert_eq!(group.clone().as_borrowed().controllers().unwrap_err().to_string(), text);
+		let borrowed_parent = group.as_borrowed().parent().unwrap();
+		assert_eq!(borrowed_parent.controllers().unwrap_err().to_string(), text);
+	}
+
+	#[test]
+	fn mount_point_takes_part_in_equality() {
+		let plain = CGROUPFS.cgroup_for_path("/a");
+		assert_eq!(
+			CGroupFs::from_mount_point("/sys/fs/cgroup").cgroup_for_path("/a"),
+			plain
+		);
+		assert_ne!(
+			CGroupFs::from_mount_point("/cg2-no-such-dir").cgroup_for_path("/a"),
+			plain
+		);
+	}
+
+	#[cfg(feature = "implicit_cgroupfs")]
+	#[test]
+	fn implicit_constructors_match_default_cgroupfs() {
+		let default = CGroupFs::default();
+		assert_eq!(CGroup::from_cgroup_path("/a/../b"), default.cgroup_for_path("/a/../b"));
+		assert_eq!(CGroup::current().ok(), default.cgroup_for_current_process().ok());
+		assert_eq!(
+			CGroup::from_proc_pid_cgroup(process::id()).ok(),
+			default.cgroup_for_process_id(process::id()).ok()
+		);
 	}
 }

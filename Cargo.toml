@@ -33,6 +33,10 @@ libc = "0.2"
 insta = "1"
 shlex = "1"
 
+[features]
+default = ["implicit_cgroupfs"]
+implicit_cgroupfs = []
+
 [[bin]]
 name = "cg2exec"
 path = "src/bin/cg2exec.rs"
