@@ -506,6 +506,40 @@ fn restriction_named_with_only_dots_is_refused() {
 
 #[test]
 #[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restrict_auto_sets_a_cgroup_file_without_enabling_a_controller() {
+	let o = cg2util(&["restrict", "--auto", "../g23/child", "cgroup.max.depth=3"]);
+	assert!(o.status.success(), "{}", err(&o));
+	assert_eq!(read("g23/child/cgroup.max.depth"), "3");
+	let stderr = err(&o);
+	assert_eq!(stderr.lines().count(), 2, "{stderr}");
+	assert!(
+		stderr
+			.lines()
+			.next()
+			.unwrap()
+			.starts_with("Notice: Created control group "),
+		"{stderr}"
+	);
+	assert!(
+		stderr
+			.lines()
+			.last()
+			.unwrap()
+			.starts_with("Notice: Restriction cgroup.max.depth=\"3\" set in control group "),
+		"{stderr}"
+	);
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn restrict_auto_enables_memory_below_a_fresh_parent() {
+	let o = cg2util(&["restrict", "--auto", "../g24/child", "memory.max=64M"]);
+	assert!(o.status.success(), "{}", err(&o));
+	assert_eq!(read("g24/child/memory.max"), "67108864");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
 fn move_outside_delegation_is_permission_denied() {
 	if owner("self") == 0 || owner("1") == owner("self") {
 		return;

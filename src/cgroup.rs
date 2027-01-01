@@ -352,9 +352,22 @@ impl<'a> CGroupBorrowed<'a> {
 
 	/// Allow the current [`CGroup`] to set the given restriction.
 	///
+	/// Nothing is enabled if the restriction's file already exists in this group.
+	///
 	/// Returns the groups where the controller was newly enabled for their children, topmost first.
 	pub fn enable_controller_for_restriction(self, key: &'a str) -> Result<Vec<CGroupBorrowed<'a>>, Error<'a>> {
 		let controller = controller_of(key)?;
+		let Some(path) = self.cgroupfs_path_if_exists()? else {
+			return Err(Error::GroupNotFound(self));
+		};
+		// Files such as cgroup.max.depth and cpu.pressure exist without a controller.
+		let exists = path
+			.join(key)
+			.try_exists()
+			.map_err(|e| self.io_error(Operation::Read(key), e))?;
+		if exists {
+			return Ok(Vec::new());
+		}
 		self.enable_controller(controller)
 	}
 
@@ -649,6 +662,20 @@ mod tests {
 		assert_eq!(contents, "64M");
 		assert_eq!(outside_contents, "64M");
 		assert!(!other_exists);
+	}
+
+	#[test]
+	fn unreadable_restriction_file_names_the_key() {
+		let dir = restriction_stand_in("long-key");
+		let key = format!("memory.{}", "x".repeat(300));
+		let cgroupfs = CGroupFs::from_mount_point(&dir);
+		let group = cgroupfs.cgroup_for_path("/a");
+		let result = group.as_borrowed().enable_controller_for_restriction(&key);
+		fs::remove_dir_all(&dir).unwrap();
+		assert_eq!(
+			result.unwrap_err().to_string(),
+			format!("unexpected error when reading {key} in control group /a: File name too long (os error 36)")
+		);
 	}
 
 	#[test]
