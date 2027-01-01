@@ -166,6 +166,19 @@ cg2exec ../subproc/tier2 stress -c 1 &
 sleep 120
 ```
 
+## Other mount points
+
+Both tools expect cgroups v2 at `/sys/fs/cgroup`. If it's mounted somewhere else, name that directory with `--cgroupfs-mount-point`: before the command of `cg2util`, or before the group name of `cg2exec`.
+
+For example, older systems can use cgroups v1 and v2 together, in what systemd calls [hybrid mode](https://systemd.io/CGROUP_DELEGATION/). There, v2 is mounted at `/sys/fs/cgroup/unified`:
+
+```bash
+$ cg2util --cgroupfs-mount-point /sys/fs/cgroup/unified create my_subgroup
+$ cg2exec --cgroupfs-mount-point /sys/fs/cgroup/unified my_subgroup echo "Running in a subgroup of the execution environment"
+```
+
+In hybrid mode, controllers such as `memory` belong to cgroups v1, so you can group processes with cgroups v2, but not limit them.
+
 ## cg2util <=> cgroupfs
 
 Many `cg2util` commands can be performed as cgroupfs operations. Relative cgroup paths and `--auto` are not directly supported in cgroupfs.

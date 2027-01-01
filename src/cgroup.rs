@@ -579,7 +579,7 @@ mod tests {
 	#[test]
 	fn mount_point_is_kept_and_reported_when_not_mounted() {
 		let text =
-			"cgroups v2 is not mounted at /cg2-no-such-dir; this system may use cgroups v1, or mount v2 somewhere else";
+			"cgroups v2 is not mounted at /cg2-no-such-dir; this system may use cgroups v1, or mount v2 somewhere else (see --cgroupfs-mount-point)";
 		let cgroupfs = CGroupFs::from_mount_point("/cg2-no-such-dir");
 		let group = cgroupfs.cgroup_for_path("/a/b");
 		assert_eq!(group.as_borrowed().controllers().unwrap_err().to_string(), text);

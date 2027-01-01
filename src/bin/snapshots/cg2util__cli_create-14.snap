@@ -1,0 +1,7 @@
+---
+source: src/bin/cg2util.rs
+expression: "cli(\"cg2util --cgroupfs-mount-point /x --cgroupfs-mount-point /y create grp\")"
+---
+Err(
+    "error: the argument '--cgroupfs-mount-point <DIR>' cannot be used multiple times\n\nUsage: cg2util [OPTIONS] <COMMAND>\n\nFor more information, try '--help'.\n",
+)

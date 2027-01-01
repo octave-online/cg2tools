@@ -1,0 +1,16 @@
+---
+source: src/bin/cg2util.rs
+expression: "cli(\"cg2util --cgroupfs-mount-point=/x create grp\")"
+---
+Ok(
+    Cli {
+        cgroupfs_mount_point: Some(
+            "/x",
+        ),
+        command: Create(
+            CreateCommand {
+                cgroup: "grp",
+            },
+        ),
+    },
+)

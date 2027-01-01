@@ -21,12 +21,12 @@ use std::io;
 use std::io::Write;
 use std::process::Command;
 
-const USAGE: &str = "Usage: cg2exec <CGROUP> <CMD> [ARGS]...";
+const USAGE: &str = "Usage: cg2exec [OPTIONS] <CGROUP> <CMD> [ARGS]...";
 
 const HELP: &str = "\
 Runs a program with a specific control group
 
-Usage: cg2exec <CGROUP> <CMD> [ARGS]...
+Usage: cg2exec [OPTIONS] <CGROUP> <CMD> [ARGS]...
 
 Arguments:
   <CGROUP>   Name of the control group. May be relative (appended to the control group of the current process) or absolute (starting with \"/\")
@@ -34,12 +34,14 @@ Arguments:
   [ARGS]...  Arguments to the subcommand
 
 Options:
-      --help     Print help
-      --version  Print version
+      --cgroupfs-mount-point <DIR>  Where cgroups v2 is mounted [default: /sys/fs/cgroup]
+      --help                        Print help
+      --version                     Print version
 ";
 
 #[derive(Debug)]
 struct Cli<'a> {
+	mount_point: Option<&'a OsStr>,
 	cgroup: &'a str,
 	cmd: &'a OsStr,
 	args: Vec<&'a OsStr>,
@@ -53,19 +55,37 @@ fn usage_error(problem: impl Display) -> Exit {
 	(125, text)
 }
 
-/// Parses like env(1): only the first argument can be an option, and everything after CMD belongs to CMD.
+/// Parses like env(1): options come only before CGROUP, and everything after CMD belongs to CMD.
 fn parse(raw: &RawArgs) -> Result<Cli<'_>, Exit> {
 	let mut cursor = raw.cursor();
 	raw.next_os(&mut cursor);
-	let mut literal = false;
-	match raw.peek_os(&cursor) {
-		Some(arg) if arg == "--help" => return Err((0, HELP.into())),
-		Some(arg) if arg == "--version" => return Err((0, format!("cg2exec {}\n", env!("CARGO_PKG_VERSION")))),
-		Some(arg) if arg == "--" => {
-			raw.next_os(&mut cursor);
-			literal = true;
+	let mut mount_point = None;
+	while let Some(arg) = raw.peek(&cursor) {
+		match arg.to_long() {
+			Some((Ok("help"), None)) => return Err((0, HELP.into())),
+			Some((Ok("version"), None)) => return Err((0, format!("cg2exec {}\n", env!("CARGO_PKG_VERSION")))),
+			Some((Ok("cgroupfs-mount-point"), value)) => {
+				raw.next(&mut cursor);
+				let dir = match value {
+					Some(dir) => dir,
+					None => raw
+						.next_os(&mut cursor)
+						.ok_or_else(|| usage_error("--cgroupfs-mount-point requires a value"))?,
+				};
+				if dir.is_empty() {
+					return Err(usage_error("<DIR> is empty"));
+				}
+				if mount_point.replace(dir).is_some() {
+					return Err(usage_error("--cgroupfs-mount-point is given more than once"));
+				}
+			}
+			_ => break,
 		}
-		_ => (),
+	}
+	let mut literal = false;
+	if raw.peek(&cursor).is_some_and(|arg| arg.is_escape()) {
+		raw.next(&mut cursor);
+		literal = true;
 	}
 	let mut operand = |name| match raw.next_os(&mut cursor) {
 		None => Err(usage_error(format_args!("missing {name}"))),
@@ -81,7 +101,12 @@ fn parse(raw: &RawArgs) -> Result<Cli<'_>, Exit> {
 	};
 	let cmd = operand("<CMD>")?;
 	let args = raw.remaining(&mut cursor).collect();
-	Ok(Cli { cgroup, cmd, args })
+	Ok(Cli {
+		mount_point,
+		cgroup,
+		cmd,
+		args,
+	})
 }
 
 fn fatal<T>(e: impl Display) -> T {
@@ -104,7 +129,9 @@ fn main() {
 		}
 	};
 	internal::os_check().unwrap_or_else(fatal);
-	let cgroupfs = CGroupFs::default();
+	let cgroupfs = args
+		.mount_point
+		.map_or_else(CGroupFs::default, CGroupFs::from_mount_point);
 	let mut cgroup = cgroupfs.cgroup_for_current_process().unwrap_or_else(fatal);
 	if cgroup.append(args.cgroup) {
 		cgroup.as_borrowed().classify_current().unwrap_or_else(fatal);
@@ -170,4 +197,21 @@ fn test_cli() {
 	insta::assert_debug_snapshot!(cli("cg2exec -- --help cmd"));
 	insta::assert_debug_snapshot!(cli("cg2exec --help grp cmd"));
 	insta::assert_debug_snapshot!(cli("cg2exec grp ''"));
+	insta::assert_debug_snapshot!(cli("cg2exec --cgroupfs-mount-point /x grp cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec --cgroupfs-mount-point=/x grp cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec --cgroupfs-mount-point"));
+	insta::assert_debug_snapshot!(cli("cg2exec --cgroupfs-mount-point= grp cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec --cgroupfs-mount-point '' grp cmd"));
+	insta::assert_debug_snapshot!(cli(
+		"cg2exec --cgroupfs-mount-point /x --cgroupfs-mount-point /y grp cmd"
+	));
+	insta::assert_debug_snapshot!(cli("cg2exec --cgroupfs-mount-point /x --help"));
+	insta::assert_debug_snapshot!(cli("cg2exec --cgroupfs-mount-point /x -- grp cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec --cgroupfs-mount-point -- grp cmd"));
+	insta::assert_debug_snapshot!(cli(b"cg2exec --cgroupfs-mount-point \xff grp cmd"));
+	insta::assert_debug_snapshot!(cli(b"cg2exec --cgroupfs-mount-point=\xff grp cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec grp --cgroupfs-mount-point /x cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec --cgroupfs-mount-point-x /x grp cmd"));
+	insta::assert_debug_snapshot!(cli("cg2exec --help=x"));
+	insta::assert_debug_snapshot!(cli("cg2exec -- --cgroupfs-mount-point /x cmd"));
 }

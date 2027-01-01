@@ -4,6 +4,7 @@ expression: "cli(\"cg2util control --auto grp\")"
 ---
 Ok(
     Cli {
+        cgroupfs_mount_point: None,
         command: Control(
             ControlCommand {
                 cgroup: "grp",
