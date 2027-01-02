@@ -27,6 +27,7 @@
 
 #![cfg(target_os = "linux")]
 
+use cg2tools::CGroupFs;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
@@ -39,6 +40,7 @@ use std::process::Stdio;
 use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 
 const ESRCH: i32 = 3;
 
@@ -54,7 +56,7 @@ fn root() -> &'static PathBuf {
 		});
 		evacuate(&root, &runner);
 		// Do this before any test runs. While one process enables a controller, the kernel already lists it for
-		// sibling groups that don't have its files yet, and `cg2util restrict --auto` fails if it runs in that gap.
+		// sibling groups that don't have its files yet, so a test that uses such a file without `--auto` could fail in that gap.
 		fs::write(root.join("cgroup.subtree_control"), "+cpu +memory +pids").unwrap();
 		root
 	})
@@ -358,6 +360,45 @@ impl Drop for Kill {
 		let _ = self.0.kill();
 		let _ = self.0.wait();
 	}
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn enable_controller_waits_until_its_files_exist() {
+	util(&["control", "--auto", "../auto-race", "+memory"]);
+	fs::write(root().join("auto-race/cgroup.subtree_control"), "+memory").unwrap();
+	let cgroupfs = CGroupFs::default();
+	let mut missing = 0;
+	for i in 0..200 {
+		let parent = format!("../auto-race/q{i}");
+		let child = format!("{parent}/c");
+		util(&["create", parent.as_str()]);
+		util(&["create", child.as_str()]);
+		let parent_file = root().join(format!("auto-race/q{i}/cgroup.subtree_control"));
+		let writer = thread::spawn(move || fs::write(parent_file, "+memory").unwrap());
+		let listed = root().join(format!("auto-race/q{i}/c/cgroup.controllers"));
+		let start = Instant::now();
+		while !fs::read_to_string(&listed)
+			.unwrap_or_default()
+			.split_whitespace()
+			.any(|c| c == "memory")
+		{
+			assert!(
+				start.elapsed() < Duration::from_secs(10),
+				"memory is never listed in {listed:?}"
+			);
+		}
+		cgroupfs
+			.cgroup_for_path(group_path(&format!("auto-race/q{i}/c")))
+			.as_borrowed()
+			.enable_controller("memory")
+			.unwrap();
+		if !root().join(format!("auto-race/q{i}/c/memory.max")).exists() {
+			missing += 1;
+		}
+		writer.join().unwrap();
+	}
+	assert_eq!(missing, 0, "memory.max was missing in {missing} of 200 tries");
 }
 
 #[test]
