@@ -360,6 +360,8 @@ impl<'a> CGroupBorrowed<'a> {
 
 	/// Sets a restriction based on the key (file name, like "cpu.max") and value (like "90000 100000").
 	///
+	/// The kernel decides what an empty value means. It takes an empty memory limit as 0; to remove a limit, set it to "max".
+	///
 	/// See <https://docs.kernel.org/admin-guide/cgroup-v2.html>
 	pub fn set_restriction(self, key: &'a str, value: &'a str) -> Result<(), Error<'a>> {
 		let Some(mut path) = self.cgroupfs_path_if_exists()? else {
@@ -379,7 +381,9 @@ impl<'a> CGroupBorrowed<'a> {
 			}
 			Err(e) => return Err(Error::Io(self, Operation::Write(key), e.into())),
 		};
-		match write!(&mut f, "{}", value) {
+		// A write of zero bytes does nothing, so an empty value is written as an empty line.
+		let text = if value.is_empty() { "\n" } else { value };
+		match write!(&mut f, "{}", text) {
 			Ok(()) => Ok(()),
 			Err(e)
 				if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput)
@@ -453,6 +457,7 @@ mod tests {
 	use crate::CGroupFs;
 	use std::fs;
 	use std::path::Path;
+	use std::path::PathBuf;
 	#[cfg(feature = "implicit_cgroupfs")]
 	use std::process;
 
@@ -574,6 +579,27 @@ mod tests {
 		fs::remove_dir_all(&dir).unwrap();
 		assert!(!before.unwrap());
 		assert!(after.unwrap());
+	}
+
+	fn restriction_stand_in(name: &str) -> PathBuf {
+		let dir = std::env::temp_dir().join(format!("cg2tools-{name}-{}", std::process::id()));
+		fs::create_dir(&dir).unwrap();
+		fs::write(dir.join("cgroup.controllers"), "cpu memory cpuset\n").unwrap();
+		fs::create_dir(dir.join("a")).unwrap();
+		dir
+	}
+
+	#[test]
+	fn empty_restriction_value_writes_a_newline() {
+		let dir = restriction_stand_in("empty-value");
+		fs::write(dir.join("a/memory.high"), "").unwrap();
+		let cgroupfs = CGroupFs::from_mount_point(&dir);
+		let group = cgroupfs.cgroup_for_path("/a");
+		let result = group.as_borrowed().set_restriction("memory.high", "");
+		let contents = fs::read_to_string(dir.join("a/memory.high")).unwrap();
+		fs::remove_dir_all(&dir).unwrap();
+		result.unwrap();
+		assert_eq!(contents, "\n");
 	}
 
 	#[test]

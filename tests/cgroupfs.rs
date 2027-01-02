@@ -452,6 +452,31 @@ fn restriction_of_read_only_file_is_read_only() {
 
 #[test]
 #[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn empty_restriction_value_is_written_with_a_warning() {
+	util(&["restrict", "--auto", "../g31", "memory.high=64M"]);
+	let o = cg2util(&["restrict", "../g31", "memory.high="]);
+	assert!(o.status.success(), "{}", err(&o));
+	assert_eq!(read("g31/memory.high"), "0");
+	let lines: Vec<String> = err(&o).lines().map(String::from).collect();
+	assert_eq!(lines.len(), 2, "{lines:?}");
+	assert_eq!(
+		lines[0],
+		"Warning: The value for restriction memory.high is empty. Depending on the restriction, the kernel can take this as 0, clear the setting, or refuse it"
+	);
+	assert!(lines[1].starts_with("Notice: Restriction memory.high=\"\" set in control group "));
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn empty_restriction_value_is_refused_by_the_kernel() {
+	util(&["restrict", "--auto", "../g32", "pids.max=50"]);
+	let o = cg2util(&["restrict", "../g32", "pids.max="]);
+	assert_failure(&o, "cg2util", 1, r#"invalid value "" for restriction pids.max"#);
+	assert_eq!(read("g32/pids.max"), "50");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
 fn move_outside_delegation_is_permission_denied() {
 	if owner("self") == 0 || owner("1") == owner("self") {
 		return;
