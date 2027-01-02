@@ -150,6 +150,22 @@ fn assert_failure(o: &Output, tool: &str, code: i32, message: &str) {
 	assert_eq!(stderr.lines().last(), Some(expected.as_str()), "{stderr}");
 }
 
+/// Runs the command that cg2util suggests at the end of its error, with <PID> replaced, through sh. The cg2util built for the tests comes first in PATH.
+fn run_suggested_command(o: &Output, pid: &str) -> Output {
+	let line = err(o).lines().last().unwrap().to_string();
+	let start = line.find('`').unwrap() + 1;
+	let end = line.rfind('`').unwrap();
+	let command = line[start..end].replace("<PID>", pid);
+	let bin_dir = Path::new(env!("CARGO_BIN_EXE_cg2util")).parent().unwrap();
+	let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+	Command::new("sh")
+		.arg("-c")
+		.arg(&command)
+		.env("PATH", path)
+		.output()
+		.unwrap()
+}
+
 /// The path that a tool shows for a group that the test named as `../NAME`. The tools resolve `..` by name, so `runner` doesn't appear.
 fn group_path(name: &str) -> String {
 	format!("/{}/{name}", root().strip_prefix("/sys/fs/cgroup").unwrap().display())
@@ -430,10 +446,62 @@ fn restrict_auto_refuses_group_with_processes() {
 		),
 	);
 	assert_eq!(read("e3/cgroup.subtree_control"), "");
-	util(&["classify", "--auto", &main, pid.as_str()]);
+	let fixed = run_suggested_command(&o, &pid);
+	assert!(fixed.status.success(), "{}", err(&fixed));
 	assert_eq!(read("e3/main/cgroup.procs"), pid);
 	util(&["restrict", "--auto", "../e3/child", "memory.max=64M"]);
 	assert_eq!(read("e3/child/memory.max"), "67108864");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn suggested_command_works_for_name_with_space_and_backslash() {
+	let name = r"sp ace\x2db";
+	let parent = format!("../{name}");
+	let child = format!("{parent}/child");
+	util(&["create", parent.as_str()]);
+	let sleeper = Kill(Command::new("sleep").arg("60").spawn().unwrap());
+	let pid = sleeper.0.id().to_string();
+	util(&["classify", parent.as_str(), pid.as_str()]);
+	let mount = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cg2 mount {}", std::process::id()));
+	std::os::unix::fs::symlink("/sys/fs/cgroup", &mount).unwrap();
+	let mount_str = mount.to_str().unwrap();
+	let mount_arg = format!("--cgroupfs-mount-point={mount_str}");
+	let o = Command::new(env!("CARGO_BIN_EXE_cg2util"))
+		.args([
+			mount_arg.as_str(),
+			"restrict",
+			"--auto",
+			child.as_str(),
+			"memory.max=64M",
+		])
+		.output()
+		.unwrap();
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		&format!(
+			"control group {g} contains processes, so it can't enable controller memory for its child groups; move them to a child group first, for example with `cg2util --cgroupfs-mount-point='{mount_str}' classify --auto '{g}/main' <PID>`",
+			g = group_path(name),
+		),
+	);
+	let fixed = run_suggested_command(&o, &pid);
+	let retry = Command::new(env!("CARGO_BIN_EXE_cg2util"))
+		.args([
+			mount_arg.as_str(),
+			"restrict",
+			"--auto",
+			child.as_str(),
+			"memory.max=64M",
+		])
+		.output()
+		.unwrap();
+	fs::remove_file(&mount).unwrap();
+	assert!(fixed.status.success(), "{}", err(&fixed));
+	assert_eq!(read(&format!("{name}/main/cgroup.procs")), pid);
+	assert!(retry.status.success(), "{}", err(&retry));
+	assert_eq!(read(&format!("{name}/child/memory.max")), "67108864");
 }
 
 #[test]

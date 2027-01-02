@@ -16,12 +16,14 @@ use cg2tools::internal;
 use cg2tools::CGroup;
 use cg2tools::CGroupBorrowed;
 use cg2tools::CGroupFs;
+use cg2tools::Error;
 use clap::Args;
 use clap::Parser;
 use clap::Subcommand;
 use std::fmt::Display;
 use std::io;
 use std::io::Write;
+use std::path::Path;
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
@@ -153,6 +155,37 @@ fn fatal<T>(e: impl Display) -> T {
 	std::process::exit(1)
 }
 
+fn fatal_enable<T>(e: Error<'_>, mount_point: Option<&Path>) -> T {
+	let Error::GroupHasProcesses(group, _) = e else {
+		return fatal(e);
+	};
+	let command = classify_command(group.as_cgroup_path(), mount_point);
+	fatal(format_args!("{e}, for example with `{command}`"))
+}
+
+fn classify_command(group: &Path, mount_point: Option<&Path>) -> String {
+	let child = shell_quote(&group.join("main").to_string_lossy());
+	match mount_point {
+		Some(dir) => format!(
+			"cg2util --cgroupfs-mount-point={} classify --auto {child} <PID>",
+			shell_quote(&dir.to_string_lossy())
+		),
+		None => format!("cg2util classify --auto {child} <PID>"),
+	}
+}
+
+fn shell_quote(word: &str) -> String {
+	if !word.is_empty()
+		&& word
+			.chars()
+			.all(|c| c.is_ascii_alphanumeric() || "/._-@:+,=%".contains(c))
+	{
+		word.to_string()
+	} else {
+		format!("'{}'", word.replace('\'', "'\\''"))
+	}
+}
+
 fn main() {
 	let args = match Cli::try_parse() {
 		Ok(args) => args,
@@ -165,9 +198,8 @@ fn main() {
 		}
 	};
 	internal::os_check().unwrap_or_else(fatal);
-	let cgroupfs = args
-		.cgroupfs_mount_point
-		.map_or_else(CGroupFs::default, CGroupFs::from_mount_point);
+	let mount_point = args.cgroupfs_mount_point.as_deref();
+	let cgroupfs = mount_point.map_or_else(CGroupFs::default, CGroupFs::from_mount_point);
 	let mut cgroup = cgroupfs.cgroup_for_current_process().unwrap_or_else(fatal);
 	match args.command {
 		Command::Create(cmd_args) => {
@@ -212,7 +244,7 @@ fn main() {
 				let groups = cgroup
 					.as_borrowed()
 					.enable_controller(&controller)
-					.unwrap_or_else(fatal);
+					.unwrap_or_else(|e| fatal_enable(e, mount_point));
 				for group in groups {
 					print_controller_enabled(group, &controller);
 				}
@@ -242,7 +274,7 @@ fn main() {
 				let groups = cgroup
 					.as_borrowed()
 					.enable_controller(&controller.name)
-					.unwrap_or_else(fatal);
+					.unwrap_or_else(|e| fatal_enable(e, mount_point));
 				for group in groups {
 					print_controller_enabled(group, &controller.name);
 				}
@@ -262,7 +294,7 @@ fn main() {
 					let groups = cgroup
 						.as_borrowed()
 						.enable_controller_for_restriction(key)
-						.unwrap_or_else(fatal);
+						.unwrap_or_else(|e| fatal_enable(e, mount_point));
 					for group in groups {
 						print_controller_enabled(group, controller);
 					}
@@ -293,6 +325,51 @@ fn print_controller_enabled(group: CGroupBorrowed<'_>, controller: &str) {
 	internal::print_stderr(format_args!(
 		"Notice: Enabled controller \"{controller}\" for subgroups of {group}"
 	));
+}
+
+#[test]
+fn test_classify_command() {
+	let cases = [
+		("/", None, "cg2util classify --auto /main <PID>"),
+		("/a/b", None, "cg2util classify --auto /a/b/main <PID>"),
+		(
+			r"/system.slice/system-a\x2db.slice",
+			None,
+			r"cg2util classify --auto '/system.slice/system-a\x2db.slice/main' <PID>",
+		),
+		(
+			"/it's here",
+			None,
+			r"cg2util classify --auto '/it'\''s here/main' <PID>",
+		),
+		(
+			"/a/b",
+			Some("/mnt/cg 2"),
+			"cg2util --cgroupfs-mount-point='/mnt/cg 2' classify --auto /a/b/main <PID>",
+		),
+		(
+			"/a/b",
+			Some("-mnt"),
+			"cg2util --cgroupfs-mount-point=-mnt classify --auto /a/b/main <PID>",
+		),
+		(
+			"/a/b",
+			Some("/it's"),
+			r"cg2util --cgroupfs-mount-point='/it'\''s' classify --auto /a/b/main <PID>",
+		),
+	];
+	for (group, mount_point, expected) in cases {
+		let mount_point = mount_point.map(Path::new);
+		let command = classify_command(Path::new(group), mount_point);
+		assert_eq!(command, expected);
+		let words = shlex::split(&command.replace("<PID>", "1")).unwrap();
+		let cli = Cli::try_parse_from(&words).unwrap();
+		assert_eq!(cli.cgroupfs_mount_point.as_deref(), mount_point);
+		let Command::Classify(cmd) = cli.command else {
+			panic!("{command} is not a classify command");
+		};
+		assert_eq!(cmd.cgroup, Path::new(group).join("main").to_str().unwrap());
+	}
 }
 
 #[test]
