@@ -27,6 +27,7 @@
 
 #![cfg(target_os = "linux")]
 
+use cg2tools::CGroupFs;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
@@ -39,6 +40,7 @@ use std::process::Stdio;
 use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 
 const ESRCH: i32 = 3;
 
@@ -54,7 +56,7 @@ fn root() -> &'static PathBuf {
 		});
 		evacuate(&root, &runner);
 		// Do this before any test runs. While one process enables a controller, the kernel already lists it for
-		// sibling groups that don't have its files yet, and `cg2util restrict --auto` fails if it runs in that gap.
+		// sibling groups that don't have its files yet, so a test that uses such a file without `--auto` could fail in that gap.
 		fs::write(root.join("cgroup.subtree_control"), "+cpu +memory +pids").unwrap();
 		root
 	})
@@ -146,6 +148,22 @@ fn assert_failure(o: &Output, tool: &str, code: i32, message: &str) {
 	assert_eq!(o.status.code(), Some(code), "{stderr}");
 	let expected = format!("{tool}: {message}");
 	assert_eq!(stderr.lines().last(), Some(expected.as_str()), "{stderr}");
+}
+
+/// Runs the command that cg2util suggests at the end of its error, with <PID> replaced, through sh. The cg2util built for the tests comes first in PATH.
+fn run_suggested_command(o: &Output, pid: &str) -> Output {
+	let line = err(o).lines().last().unwrap().to_string();
+	let start = line.find('`').unwrap() + 1;
+	let end = line.rfind('`').unwrap();
+	let command = line[start..end].replace("<PID>", pid);
+	let bin_dir = Path::new(env!("CARGO_BIN_EXE_cg2util")).parent().unwrap();
+	let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+	Command::new("sh")
+		.arg("-c")
+		.arg(&command)
+		.env("PATH", path)
+		.output()
+		.unwrap()
 }
 
 /// The path that a tool shows for a group that the test named as `../NAME`. The tools resolve `..` by name, so `runner` doesn't appear.
@@ -362,6 +380,45 @@ impl Drop for Kill {
 
 #[test]
 #[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn enable_controller_waits_until_its_files_exist() {
+	util(&["control", "--auto", "../auto-race", "+memory"]);
+	fs::write(root().join("auto-race/cgroup.subtree_control"), "+memory").unwrap();
+	let cgroupfs = CGroupFs::default();
+	let mut missing = 0;
+	for i in 0..200 {
+		let parent = format!("../auto-race/q{i}");
+		let child = format!("{parent}/c");
+		util(&["create", parent.as_str()]);
+		util(&["create", child.as_str()]);
+		let parent_file = root().join(format!("auto-race/q{i}/cgroup.subtree_control"));
+		let writer = thread::spawn(move || fs::write(parent_file, "+memory").unwrap());
+		let listed = root().join(format!("auto-race/q{i}/c/cgroup.controllers"));
+		let start = Instant::now();
+		while !fs::read_to_string(&listed)
+			.unwrap_or_default()
+			.split_whitespace()
+			.any(|c| c == "memory")
+		{
+			assert!(
+				start.elapsed() < Duration::from_secs(10),
+				"memory is never listed in {listed:?}"
+			);
+		}
+		cgroupfs
+			.cgroup_for_path(group_path(&format!("auto-race/q{i}/c")))
+			.as_borrowed()
+			.enable_controller("memory")
+			.unwrap();
+		if !root().join(format!("auto-race/q{i}/c/memory.max")).exists() {
+			missing += 1;
+		}
+		writer.join().unwrap();
+	}
+	assert_eq!(missing, 0, "memory.max was missing in {missing} of 200 tries");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
 fn classify_nonexistent_pid_fails() {
 	util(&["create", "../e2"]);
 	let o = cg2util(&["classify", "../e2", "4194304"]);
@@ -389,10 +446,62 @@ fn restrict_auto_refuses_group_with_processes() {
 		),
 	);
 	assert_eq!(read("e3/cgroup.subtree_control"), "");
-	util(&["classify", "--auto", &main, pid.as_str()]);
+	let fixed = run_suggested_command(&o, &pid);
+	assert!(fixed.status.success(), "{}", err(&fixed));
 	assert_eq!(read("e3/main/cgroup.procs"), pid);
 	util(&["restrict", "--auto", "../e3/child", "memory.max=64M"]);
 	assert_eq!(read("e3/child/memory.max"), "67108864");
+}
+
+#[test]
+#[cfg_attr(not(cg2tools_delegate), ignore = "needs a delegated cgroup")]
+fn suggested_command_works_for_name_with_space_and_backslash() {
+	let name = r"sp ace\x2db";
+	let parent = format!("../{name}");
+	let child = format!("{parent}/child");
+	util(&["create", parent.as_str()]);
+	let sleeper = Kill(Command::new("sleep").arg("60").spawn().unwrap());
+	let pid = sleeper.0.id().to_string();
+	util(&["classify", parent.as_str(), pid.as_str()]);
+	let mount = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cg2 mount {}", std::process::id()));
+	std::os::unix::fs::symlink("/sys/fs/cgroup", &mount).unwrap();
+	let mount_str = mount.to_str().unwrap();
+	let mount_arg = format!("--cgroupfs-mount-point={mount_str}");
+	let o = Command::new(env!("CARGO_BIN_EXE_cg2util"))
+		.args([
+			mount_arg.as_str(),
+			"restrict",
+			"--auto",
+			child.as_str(),
+			"memory.max=64M",
+		])
+		.output()
+		.unwrap();
+	assert_failure(
+		&o,
+		"cg2util",
+		1,
+		&format!(
+			"control group {g} contains processes, so it can't enable controller memory for its child groups; move them to a child group first, for example with `cg2util --cgroupfs-mount-point='{mount_str}' classify --auto '{g}/main' <PID>`",
+			g = group_path(name),
+		),
+	);
+	let fixed = run_suggested_command(&o, &pid);
+	let retry = Command::new(env!("CARGO_BIN_EXE_cg2util"))
+		.args([
+			mount_arg.as_str(),
+			"restrict",
+			"--auto",
+			child.as_str(),
+			"memory.max=64M",
+		])
+		.output()
+		.unwrap();
+	fs::remove_file(&mount).unwrap();
+	assert!(fixed.status.success(), "{}", err(&fixed));
+	assert_eq!(read(&format!("{name}/main/cgroup.procs")), pid);
+	assert!(retry.status.success(), "{}", err(&retry));
+	assert_eq!(read(&format!("{name}/child/memory.max")), "67108864");
 }
 
 #[test]

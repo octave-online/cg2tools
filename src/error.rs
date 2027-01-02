@@ -107,7 +107,7 @@ pub enum Error<'a> {
 	MovePermissionDenied(CGroupBorrowed<'a>, u32),
 	/// process {1} can't be moved into control group {0}, because its old or new group is outside this cgroup namespace; move it from a namespace that contains both, such as the host's
 	OutsideNamespace(CGroupBorrowed<'a>, u32),
-	/// control group {0} contains processes, so it can't enable controller {1} for its child groups; move them to a child group first, for example with `cg2util classify --auto {0}/main <PID>`
+	/// control group {0} contains processes, so it can't enable controller {1} for its child groups; move them to a child group first
 	GroupHasProcesses(CGroupBorrowed<'a>, &'a str),
 	/// control group {0} can't hold processes because it enables controllers for its child groups; use a child group instead
 	GroupHasControllers(CGroupBorrowed<'a>),
