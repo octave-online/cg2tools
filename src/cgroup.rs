@@ -177,6 +177,11 @@ impl CGroup<'static> {
 }
 
 impl<'a> CGroupBorrowed<'a> {
+	/// Returns this [`CGroupBorrowed`] as a path relative to the cgroup file system.
+	pub fn as_cgroup_path(self) -> &'a Path {
+		self.path
+	}
+
 	/// Returns the parent of this [`CGroupBorrowed`] if there is one. A path that ends in `..` has no parent, because the parent of "/.." isn't "/".
 	pub fn parent(self) -> Option<Self> {
 		self.path.file_name()?;
@@ -559,6 +564,8 @@ mod tests {
 		let parent = CGROUPFS.cgroup_for_path("/../x").parent().unwrap();
 		assert_eq!(parent.as_cgroup_path(), Path::new("/.."));
 		assert_eq!(CGROUPFS.cgroup_for_path("/..").parent(), None);
+		let group = CGROUPFS.cgroup_for_path("/../x");
+		assert_eq!(group.as_borrowed().as_cgroup_path(), Path::new("/../x"));
 	}
 
 	#[test]
