@@ -264,6 +264,12 @@ fn main() {
 						print_controller_enabled(group, controller);
 					}
 				}
+				if value.trim().is_empty() {
+					// Before the write, because a memory limit of 0 can get this process killed.
+					internal::print_stderr(format_args!(
+						"Warning: The value for restriction {key} is empty. Depending on the restriction, the kernel can take this as 0, clear the setting, or refuse it"
+					));
+				}
 				cgroup.as_borrowed().set_restriction(key, value).unwrap_or_else(fatal);
 				internal::print_stderr(format_args!(
 					"Notice: Restriction {key}=\"{value}\" set in control group {cgroup}"
